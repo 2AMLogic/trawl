@@ -3,6 +3,12 @@
 Chronological record of merged PRs and closed issues, newest first.
 Maintained by the Loom Guide role; entries are appended automatically.
 
+## Entries
+
+### 2026-11-29
+
+- **PR #179**: chore: resync installed Loom surfaces
+
 ### 2026-11-28
 
 - **Issue #180** (closed): Loom resync manifest prune never covers .claude/commands/loom/ — orphan installed_files rows persist across every pass
