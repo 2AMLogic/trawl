@@ -1,6 +1,6 @@
 {
-  "loom_version": "0.20.51",
-  "loom_commit": "27d6bcd37598d723164781a8924901bfbea30331",
+  "loom_version": "0.20.59",
+  "loom_commit": "5ac7fd58d7cb4a88f0f072fbf730f9153c293310",
   "install_date": "2026-11-03",
   "loom_source_remote": "https://github.com/2AMLogic/loom.git",
   "installed_files": [
@@ -777,8 +777,19 @@
     ".loom/scripts/tests/test-guide-split-parent-unblock.sh",
     ".loom/docs/guard-confinement-evidence.md",
     ".agents/skills/loom-doctor/SKILL.md",
-    ".agents/skills/loom-judge/SKILL.md"
+    ".agents/skills/loom-judge/SKILL.md",
+    ".loom/scripts/tests/test-champion-pr-merge-unblock-gates.sh",
+    ".loom/scripts/tests/test-forge-helpers-resolve-failure.sh",
+    ".loom/scripts/tests/test-loom-tools-worktree.sh",
+    ".loom/scripts/tests/test-spawn-agy.sh",
+    ".agents/skills/loom-builder-worktree/SKILL.md",
+    ".loom/scripts/lib/atomic-mkdir.sh",
+    ".loom/scripts/spawn-agy.sh",
+    ".loom/scripts/tests/test-guide-docs-pinned-paths.sh",
+    ".loom/scripts/tests/test-guide-post-stage-hook.sh",
+    ".loom/scripts/tests/test-guide-work-plan-held-issue-suffix.sh",
+    ".loom/scripts/tests/test-resolve-role-model.sh"
   ],
-  "last_resync": "2026-11-28",
-  "requires_daemon": "0.20.34"
+  "last_resync": "2026-11-29",
+  "requires_daemon": "0.20.58"
 }
