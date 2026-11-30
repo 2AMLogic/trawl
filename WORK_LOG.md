@@ -5,6 +5,10 @@ Maintained by the Loom Guide role; entries are appended automatically.
 
 ## Entries
 
+### 2026-11-30
+
+- **PR #183**: chore(deps): Bump playwright-core from 1.65.0 to 1.65.1
+
 ### 2026-11-29
 
 - **PR #179**: chore: resync installed Loom surfaces
