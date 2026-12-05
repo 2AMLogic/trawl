@@ -1,6 +1,6 @@
 {
-  "loom_version": "0.20.87",
-  "loom_commit": "a671e78cecb1f1bffd4c84d7dd57c5632da6f864",
+  "loom_version": "0.20.92",
+  "loom_commit": "bea01ccadf79644cdca1c7c4afd7126f176ec187",
   "install_date": "2026-11-03",
   "loom_source_remote": "https://github.com/2AMLogic/loom.git",
   "installed_files": [
@@ -847,8 +847,14 @@
     ".loom/scripts/tests/test-worktree-unclaimed-recovery.sh",
     ".loom/hooks/guard-background-subagents.sh",
     ".loom/hooks/guard-destructive.sh",
-    ".loom/hooks/tests/test-guard-background-subagents.sh"
+    ".loom/hooks/tests/test-guard-background-subagents.sh",
+    ".loom/scripts/lib/champion-self-release-record.jq",
+    ".loom/scripts/tests/fixtures/champion-workflows/ci-reads-total-count-field.yml",
+    ".loom/scripts/tests/fixtures/champion-workflows/ci-reads-workflow-runs-field.yml",
+    ".loom/scripts/tests/fixtures/champion-workflows/ci-workflow-run-trigger.yml",
+    ".loom/scripts/tests/lib/guide-docs-pr-fixture.sh",
+    ".loom/scripts/tests/test-dco-gate-routing.sh"
   ],
-  "last_resync": "2026-12-04",
-  "requires_daemon": "0.20.84"
+  "last_resync": "2026-12-05",
+  "requires_daemon": "0.20.92"
 }
