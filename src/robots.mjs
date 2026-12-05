@@ -4,8 +4,8 @@
 // path matching (longest match wins, `Allow` breaks a tie), and `Crawl-delay`.
 // Rule paths honour the §2.2.3 special characters: `*` matches any run of
 // characters and a trailing `$` anchors the match to the end of the path.
-// Percent-encoding normalisation (§2.2.2) is out of scope — both sides are
-// compared exactly as given.
+// A rule path and the request path are each put in their §2.2.2 form first
+// (`normalizeRobotsPath`), so two spellings of the same octets match.
 //
 // This is a politeness mechanism, not a security boundary. Retrieval
 // failures follow RFC 9309 §2.3.1.3–4: a 4xx ("unavailable") means no
@@ -32,9 +32,61 @@ export function productToken(userAgent) {
 	return (token ?? "").toLowerCase();
 }
 
+// One `%XX` escape (two hex digits, either case) or, failing that, one code
+// point: under the `u` flag a surrogate pair is a single unit.
+const ESCAPE_OR_CHAR = /%[0-9A-Fa-f]{2}|[\s\S]/gu;
+
+// RFC 3986 unreserved characters, by code point: `A-Z a-z 0-9 - . _ ~`.
+function isUnreserved(code) {
+	return (
+		(code >= 0x41 && code <= 0x5a) ||
+		(code >= 0x61 && code <= 0x7a) ||
+		(code >= 0x30 && code <= 0x39) ||
+		code === 0x2d ||
+		code === 0x2e ||
+		code === 0x5f ||
+		code === 0x7e
+	);
+}
+
+// A code point as percent-encoded UTF-8 with uppercase hex, as the URL parser
+// writes it. An unpaired surrogate becomes U+FFFD, as it does there.
+function percentEncode(ch) {
+	const octets = Buffer.from(ch, "utf8").toString("hex").toUpperCase();
+	return octets.replace(/../g, (byte) => `%${byte}`);
+}
+
+// Put one path in its RFC 9309 §2.2.2 form, the same way for a rule path and
+// for the request path:
+//   - a `%XX` escape naming an unreserved character is decoded, so a rule's
+//     `~` matches a URL's `%7E` and the other way round;
+//   - any other escape is kept, its hex digits uppercased. One naming a
+//     reserved character stays encoded, so it is never read as the `/`, `*`
+//     or `$` it names: `%2A` is a literal asterisk, never a wildcard;
+//   - a character outside printable US-ASCII is percent-encoded as UTF-8, as
+//     the URL parser encodes it in a request path;
+//   - everything else, `*` and `$` included, is left as written. A `%` that
+//     does not start a valid escape is literal text, so this never throws.
+// Applying it to its own output changes nothing.
+export function normalizeRobotsPath(s) {
+	return String(s ?? "").replace(ESCAPE_OR_CHAR, (token) => {
+		if (token[0] === "%" && token.length === 3) {
+			const octet = Number.parseInt(token.slice(1), 16);
+			if (isUnreserved(octet)) return String.fromCharCode(octet);
+			return `%${token.slice(1).toUpperCase()}`;
+		}
+		const code = token.codePointAt(0);
+		return code >= 0x21 && code <= 0x7e ? token : percentEncode(token);
+	});
+}
+
 // Parse into ordered groups. Consecutive `User-agent` lines share one group;
 // the first rule line closes the group's header, so a later `User-agent`
 // line starts a new group.
+//
+// A rule's `path` and `line` are as robots.txt wrote them, for the
+// longest-match comparison and the denial message; `pattern` is that path in
+// its §2.2.2 form, which is what `matchRule` compares.
 export function parseRobotsTxt(text) {
 	const groups = [];
 	let current = null;
@@ -68,6 +120,7 @@ export function parseRobotsTxt(text) {
 			current.rules.push({
 				allow,
 				path: value,
+				pattern: normalizeRobotsPath(value),
 				line: `${allow ? "Allow" : "Disallow"}: ${value}`,
 			});
 		} else if (name === "crawl-delay" || name === "crawldelay") {
@@ -150,8 +203,10 @@ function matchesPattern(pattern, path) {
 }
 
 // Longest matching rule wins; on an equal-length tie `Allow` beats
-// `Disallow`. The length compared is the rule's pattern as written, `*` and
-// `$` included. An empty `Disallow:` value is the documented "allow
+// `Disallow`. The length compared is the rule's path as written, `*` and
+// `$` included. What is matched is `pattern`, that path in its §2.2.2 form,
+// against a request path put through `normalizeRobotsPath` as well, which
+// `evaluateRobots` does. An empty `Disallow:` value is the documented "allow
 // everything" idiom and matches nothing.
 export function matchRule(group, path) {
 	if (!group) return { allowed: true, rule: null };
@@ -159,7 +214,7 @@ export function matchRule(group, path) {
 	let best = null;
 	for (const rule of group.rules) {
 		if (rule.path === "") continue;
-		if (!matchesPattern(rule.path, path)) continue;
+		if (!matchesPattern(rule.pattern, path)) continue;
 		if (
 			best === null ||
 			rule.path.length > best.path.length ||
@@ -178,7 +233,7 @@ export function matchRule(group, path) {
 export function evaluateRobots(text, { userAgent, path } = {}) {
 	try {
 		const group = selectGroup(parseRobotsTxt(text), userAgent);
-		const { allowed, rule } = matchRule(group, path || "/");
+		const { allowed, rule } = matchRule(group, normalizeRobotsPath(path || "/"));
 		return { allowed, rule, crawlDelay: group?.crawlDelay ?? null };
 	} catch {
 		return ALLOWED;

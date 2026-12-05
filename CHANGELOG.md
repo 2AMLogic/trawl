@@ -21,6 +21,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unchanged, and non-loopback origins are unaffected. Applies to the CLI,
   library and MCP entry points alike.
 
+- **`robots.txt` matching now normalises percent-encoding (RFC 9309 §2.2.2)
+  (#185).** Under `--respect-robots` (library `respectRobots`, MCP
+  `respect_robots`) a rule path and the request path are compared in their
+  normalised forms: a `%XX` escape that stands for an unreserved character
+  (`A-Z a-z 0-9 - . _ ~`) is decoded, any other escape keeps its octet with
+  uppercase hex, and a character outside printable ASCII is percent-encoded
+  as UTF-8. `Disallow: /*~file` now refuses `/a/%7Efile` as well as
+  `/a/~file`, and `Disallow: /café` refuses `/caf%C3%A9`. An encoded reserved
+  character stays distinct from the raw one (`Disallow: /a%2Fb` does not
+  match `/a/b`) and is never a wildcard or an anchor. Previously both sides
+  were compared exactly as written.
+
+  **More paths now match a `Disallow` rule than before.** As with the
+  wildcards in 0.5.0, that changes nothing for a default single-page read;
+  under `--respect-robots` a site whose `robots.txt` spells a path
+  differently from its URLs may have paths refused that earlier versions
+  fetched. The longest match is still the rule as written, and a denial
+  still quotes the rule line as written.
+
 ## [0.5.0] - 2026-11-19
 
 trawl now limits load by rate and volume instead of by `robots.txt`: reads

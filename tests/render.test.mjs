@@ -639,6 +639,35 @@ test("refuses a robots.txt-disallowed path before launching a browser", async ()
 	}
 });
 
+// RFC 9309 §2.2.2: the rule and the path are normalised before they are
+// compared, so strict mode refuses a path however the two spell their octets —
+// the URL parser writes `café` as `%C3%A9` and leaves `%7E` as typed — and
+// still quotes the rule exactly as robots.txt wrote it.
+test("strict mode matches a rule whether the URL spells a character or its escape", async () => {
+	const s = await serve({
+		"/robots.txt": "User-agent: *\nDisallow: /*~file\nDisallow: /café\nDisallow: /a%2Fb\n",
+	});
+	const refuse = (path, rule) =>
+		assert.rejects(
+			() => render(`${s.origin}${path}`, { ...NO_BROWSER, respectRobots: true }),
+			new RegExp(`robots\\.txt disallows this path \\(${rule}\\)\\. Refused`),
+			path,
+		);
+	try {
+		await refuse("/a/~file", "Disallow: /\\*~file");
+		await refuse("/a/%7Efile", "Disallow: /\\*~file");
+		await refuse("/café", "Disallow: /café");
+		// A reserved escape is not the character it names, so `/a/b` passes
+		// the check; only the missing browser stops it.
+		await assert.rejects(
+			() => render(`${s.origin}/a/b`, { ...NO_BROWSER, respectRobots: true }),
+			/Chromium binary not found/,
+		);
+	} finally {
+		await s.close();
+	}
+});
+
 // Regression: the robots budget used to be `Math.min(opts.timeout,
 // ROBOTS_TIMEOUT_MS)`. Playwright's convention — which `--timeout` inherits —
 // is that `0` means "no timeout", so `Math.min(0, …)` aborted the robots fetch
