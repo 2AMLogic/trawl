@@ -10,6 +10,7 @@ import {
 	checkRobotsAllowed,
 	crawlDelayMs,
 	evaluateRobots,
+	normalizeRobotsPath,
 	parseRobotsTxt,
 	productToken,
 	robotsDenialMessage,
@@ -184,10 +185,155 @@ test("`Disallow: *` matches every path; `Disallow: $` matches none", () => {
 	assert.equal(verdict("User-agent: *\nDisallow: $", "").allowed, true);
 });
 
-test("percent-encoding is still not normalised on either side", () => {
+// --- normalizeRobotsPath: one path in its RFC 9309 §2.2.2 form ---
+
+test("normalizeRobotsPath decodes an escape that names an unreserved character", () => {
+	// `A-Z a-z 0-9 - . _ ~`, whatever the case of the hex digits.
+	assert.equal(normalizeRobotsPath("/a/%7Efile"), "/a/~file");
+	assert.equal(normalizeRobotsPath("/%41%62%30%2d%2E%5f%7e"), "/Ab0-._~");
+});
+
+test("normalizeRobotsPath keeps every other escape, with uppercase hex", () => {
+	// Reserved octets stay encoded, so they are never read as `/`, `*` or `$`.
+	assert.equal(normalizeRobotsPath("/a%2fb"), "/a%2Fb");
+	assert.equal(normalizeRobotsPath("/a%2ab%24"), "/a%2Ab%24");
+	// So do a space, a control character and a non-ASCII octet.
+	assert.equal(normalizeRobotsPath("/a%20b%0a%c3%a9"), "/a%20b%0A%C3%A9");
+});
+
+test("normalizeRobotsPath percent-encodes, as UTF-8, what is outside printable US-ASCII", () => {
+	assert.equal(normalizeRobotsPath("/café"), "/caf%C3%A9");
+	assert.equal(normalizeRobotsPath("a b"), "a%20b");
+	assert.equal(normalizeRobotsPath("a\nb\x7f\u0080"), "a%0Ab%7F%C2%80");
+	assert.equal(normalizeRobotsPath("😀"), "%F0%9F%98%80");
+});
+
+test("normalizeRobotsPath leaves every printable US-ASCII character as written", () => {
+	// `!` to `~`, so `*`, `$`, `/`, `?`, `=` and `&` included. A `%` survives
+	// here only because none of its neighbours makes a valid escape.
+	let printable = "";
+	for (let c = 0x21; c <= 0x7e; c++) printable += String.fromCharCode(c);
+	assert.equal(normalizeRobotsPath(printable), printable);
+	assert.equal(normalizeRobotsPath("/*.pdf$/s?q=a&b=c"), "/*.pdf$/s?q=a&b=c");
+});
+
+test("normalizeRobotsPath leaves a malformed escape as literal text", () => {
+	assert.equal(normalizeRobotsPath("/a%G1b"), "/a%G1b");
+	assert.equal(normalizeRobotsPath("/a%g1b"), "/a%g1b");
+	assert.equal(normalizeRobotsPath("/a%7"), "/a%7");
+	assert.equal(normalizeRobotsPath("/a%"), "/a%");
+	// A lone `%` before a valid escape is literal; the escape still decodes.
+	assert.equal(normalizeRobotsPath("/%%7E"), "/%~");
+});
+
+test("normalizeRobotsPath never throws and normalising twice is normalising once", () => {
+	assert.equal(normalizeRobotsPath(undefined), "");
+	for (const s of [null, "", 0, "%", "%%%", "\ud800", "\u0000", "é%dé", "%C3%A9%F0%9F"]) {
+		const once = normalizeRobotsPath(s);
+		assert.equal(typeof once, "string", String(s));
+		assert.equal(normalizeRobotsPath(once), once, String(s));
+	}
+});
+
+// --- RFC 9309 §2.2.2: percent-encoding is normalised on both sides ---
+//
+// The URL parser percent-encodes what is outside printable US-ASCII but does
+// not decode an escaped unreserved character, so `new URL("https://x/a/%7Efile")`
+// keeps `%7E` and `new URL("https://x/café").pathname` is `/caf%C3%A9`. Both
+// the rule and the request path go through the same normalisation, so a rule
+// matches however the two spell the same octets.
+
+test("a rule spelled with a bare character also refuses its escaped spelling", () => {
 	const text = "User-agent: *\nDisallow: /*~file";
 	assert.equal(verdict(text, "/a/~file").allowed, false);
-	assert.equal(verdict(text, "/a/%7Efile").allowed, true);
+	assert.equal(verdict(text, "/a/%7Efile").allowed, false);
+	// The hex digits of an escape are not significant.
+	assert.equal(verdict(text, "/a/%7efile").allowed, false);
+	assert.equal(verdict(text, "/a/xfile").allowed, true);
+});
+
+test("a rule may spell the escape itself, in either hex case", () => {
+	for (const rule of ["/*%7Efile", "/*%7efile"]) {
+		const text = `User-agent: *\nDisallow: ${rule}`;
+		assert.equal(verdict(text, "/a/~file").allowed, false, rule);
+		assert.equal(verdict(text, "/a/%7Efile").allowed, false, rule);
+		assert.equal(verdict(text, "/a/xfile").allowed, true, rule);
+	}
+});
+
+test("a non-ASCII rule is matched in its UTF-8 percent-encoded form", () => {
+	const text = "User-agent: *\nDisallow: /café";
+	assert.equal(verdict(text, "/caf%C3%A9").allowed, false);
+	assert.equal(verdict(text, "/caf%c3%a9").allowed, false);
+	assert.equal(verdict(text, "/cafe").allowed, true);
+});
+
+test("a reserved escape stays distinct from the character it names", () => {
+	// `%2F` is a literal `/`, not a path separator, in a rule and in a path.
+	const encoded = "User-agent: *\nDisallow: /a%2Fb";
+	assert.equal(verdict(encoded, "/a%2Fb").allowed, false);
+	assert.equal(verdict(encoded, "/a%2fb").allowed, false);
+	assert.equal(verdict(encoded, "/a/b").allowed, true);
+	assert.equal(verdict("User-agent: *\nDisallow: /a/b", "/a%2Fb").allowed, true);
+
+	// `%2A` and `%24` name a literal `*` and `$`: never a wildcard or an
+	// anchor, and not the character a path writes raw.
+	const star = "User-agent: *\nDisallow: /a%2Ab";
+	assert.equal(verdict(star, "/a%2Ab").allowed, false);
+	assert.equal(verdict(star, "/aXb").allowed, true);
+	assert.equal(verdict(star, "/a*b").allowed, true);
+	const dollar = "User-agent: *\nDisallow: /*.pdf%24";
+	assert.equal(verdict(dollar, "/docs/a.pdf%24").allowed, false);
+	assert.equal(verdict(dollar, "/docs/a.pdf$").allowed, true);
+	assert.equal(verdict(dollar, "/docs/a.pdf").allowed, true);
+});
+
+test("a malformed escape is literal text and never throws", () => {
+	// Only ASCII `0-9`, `A-F` and `a-f` form an escape, so `%G1` is three
+	// ordinary characters: neither decoded nor case-folded.
+	const text = "User-agent: *\nDisallow: /a%G1b";
+	assert.equal(verdict(text, "/a%G1b").allowed, false);
+	assert.equal(verdict(text, "/a%g1b").allowed, true);
+	// Matching resumes after it: a valid escape that follows still decodes.
+	const mixed = "User-agent: *\nDisallow: /a%G1%7E";
+	assert.equal(verdict(mixed, "/a%G1~").allowed, false);
+	assert.equal(verdict(mixed, "/a%G1%7e").allowed, false);
+	// A trailing `%` is literal too; the URL parser keeps it as written.
+	assert.equal(verdict("User-agent: *\nDisallow: /a%", "/a%").allowed, false);
+	// So is `%%7E`: a literal `%` followed by an escape.
+	const doubled = "User-agent: *\nDisallow: /%%7E";
+	assert.equal(verdict(doubled, "/%%7E").allowed, false);
+	assert.equal(verdict(doubled, "/%~").allowed, false);
+});
+
+test("a denial quotes the rule line as written, whatever its escapes", () => {
+	const text = "User-agent: *\nDisallow: /*%7efile";
+	const result = verdict(text, "/a/~file");
+	assert.equal(result.allowed, false);
+	assert.equal(result.rule, "Disallow: /*%7efile");
+	assert.equal(
+		robotsDenialMessage(result),
+		"robots.txt disallows this path (Disallow: /*%7efile). " +
+			"Refused because strict robots mode is on (--respect-robots, respectRobots, respect_robots); leave it off to read the page anyway.",
+	);
+	assert.equal(
+		verdict("User-agent: *\nDisallow: /café", "/caf%C3%A9").rule,
+		"Disallow: /café",
+	);
+});
+
+test("longest match compares the rule as written, not its normalised form", () => {
+	// `/*%7efile` is ten characters and `/*~file` eight; both normalise to the
+	// same pattern, so the longer one as written is the more specific rule.
+	const disallowLonger = "User-agent: *\nAllow: /*~file\nDisallow: /*%7efile";
+	const refused = verdict(disallowLonger, "/a/~file");
+	assert.equal(refused.allowed, false);
+	assert.equal(refused.rule, "Disallow: /*%7efile");
+
+	const allowLonger = "User-agent: *\nDisallow: /*~file\nAllow: /*%7efile";
+	const allowed = verdict(allowLonger, "/a/~file");
+	assert.equal(allowed.allowed, true);
+	assert.equal(allowed.rule, "Allow: /*%7efile");
 });
 
 test("a wildcard rule's denial message still quotes the matched rule line", () => {
@@ -322,6 +468,16 @@ test("fetches /robots.txt at the origin root and evaluates the path", async () =
 	assert.deepEqual(seen, [["https://example.com/robots.txt", UA]]);
 	assert.equal(result.allowed, false);
 	assert.equal(result.rule, "Disallow: /private/");
+});
+
+test("a URL's own escapes are normalised before its path is matched", async () => {
+	// The URL parser writes `café` as `%C3%A9` and leaves `%7e` as typed.
+	const body = "User-agent: *\nDisallow: /*~file\nDisallow: /café";
+	const check = (url) =>
+		checkRobotsAllowed(url, { userAgent: UA, fetch: async () => ok(body) });
+	assert.equal((await check("https://example.com/a/%7efile")).allowed, false);
+	assert.equal((await check("https://example.com/café")).rule, "Disallow: /café");
+	assert.equal((await check("https://example.com/a/xfile")).allowed, true);
 });
 
 // RFC 9309 §2.3.1.3: any 4xx means "unavailable" — no restrictions apply.

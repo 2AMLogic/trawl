@@ -26,6 +26,7 @@ Node 24 (`.github/workflows/ci.yml`, Ubuntu).
 | HAR capture, `--har-omit-content`, `--har-redact` | done | #84 / PR #85, `tests/har-redact.test.mjs` |
 | `robots.txt` consulted for every `http(s)` fetch; advisory by default (`Crawl-delay` applies), `--respect-robots` for strict refusal | done | #37, #143, `src/robots.mjs` |
 | `robots.txt` rule paths honour `*` and a trailing `$` (RFC 9309 §2.2.3) | done | #109 / PR #114, `tests/robots.test.mjs` |
+| `robots.txt` matching normalises percent-encoding on both sides (RFC 9309 §2.2.2) | done | #185, `tests/robots.test.mjs` |
 | Per-origin pacing across runs (3,000 ms default floor plus jitter), `Crawl-delay` honored | done | #38, #141, `src/pacing.mjs` |
 | Shared per-origin page budget, 60/hour and 200/day (exit code 5, `--ignore-budget`) | done | #141, `src/budget.mjs`, `tests/budget.test.mjs` |
 | Per-origin cooldown after 403/429/503 (exit code 4); main-frame `403` and challenge pages refused | done | #39 / PR #61, #142, #149, `src/cooldown.mjs` |
@@ -76,10 +77,6 @@ Direction, each with the question to answer first.
   `src/browser.mjs` has Windows paths, but CI runs on Ubuntu only. Question:
   which of the browser-resolution and login tests can run headless on those
   runners?
-- **Percent-encoding normalisation in `robots.txt` matching** (RFC 9309
-  §2.2.2). Both sides are compared exactly as given, so `/a/~file` and
-  `/a/%7Efile` are different paths. Question: does any real `robots.txt`
-  depend on the normalised reading?
 
 ## Blocked and waiting
 

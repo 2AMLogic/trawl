@@ -773,8 +773,15 @@ default rather than asking you to promise you will.
   RFC 9309 §2.2.3 special characters: `*` matches any run of characters
   (including none, and it spans `/`), and a trailing `$` anchors the rule to
   the end of the path — so `Disallow: /*.pdf$` refuses `/docs/a.pdf`. A `$`
-  anywhere else is literal. Percent-encoding is not normalised: both sides
-  are compared as written.
+  anywhere else is literal. Percent-encoding is normalised on both sides
+  (RFC 9309 §2.2.2): a `%XX` escape that stands for an unreserved character
+  (`A-Z a-z 0-9 - . _ ~`) is decoded, so `Disallow: /*~file` refuses both
+  `/a/~file` and `/a/%7Efile`; any other escape keeps its octet, with
+  uppercase hex; and a character outside printable ASCII is percent-encoded
+  as UTF-8, so `Disallow: /café` refuses `/caf%C3%A9`. An encoded reserved
+  character stays distinct from the raw one (`Disallow: /a%2Fb` does not
+  refuse `/a/b`) and is never a wildcard or an anchor: `%2A` in a rule is a
+  literal asterisk.
 - **In strict mode an unreachable `robots.txt` blocks the run** (RFC 9309 §2.3.1.4). A 5xx,
   a network error (DNS failure, refused connection), a timeout (10s), or a
   response body that fails mid-read is treated as a full disallow, and the
