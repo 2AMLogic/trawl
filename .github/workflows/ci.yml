@@ -15,6 +15,10 @@ concurrency:
   group: ci-${{ github.event_name }}-${{ github.sha }}
   cancel-in-progress: false
 
+# Least privilege for every job: checkout only needs to read repo contents.
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -30,4 +34,17 @@ jobs:
       # The render tests skip without a browser, so fetch one to keep them
       # meaningful in CI.
       - run: npx --yes playwright install --with-deps chromium --only-shell
+      - run: npm test
+
+  test-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24.22.1"
+      - run: npm install --no-audit --no-fund
+      # The render tests skip without a browser, so fetch one to keep them
+      # meaningful in CI. `--with-deps` is Linux-only.
+      - run: npx --yes playwright install chromium --only-shell
       - run: npm test
