@@ -5,6 +5,13 @@ Maintained by the Loom Guide role; entries are appended automatically.
 
 ## Entries
 
+### 2026-12-05
+
+- **PR #188**: feat: normalise percent-encoding in robots.txt path matching
+- **PR #187**: chore: add macOS test job alongside Ubuntu matrix
+- **Issue #185** (closed): Normalise percent-encoding on both sides of robots.txt path matching (RFC 9309 §2.2.2)
+- **Issue #186** (closed): Run the test suite on macOS in CI, alongside the Ubuntu matrix
+
 ### 2026-11-30
 
 - **PR #183**: chore(deps): Bump playwright-core from 1.65.0 to 1.65.1
