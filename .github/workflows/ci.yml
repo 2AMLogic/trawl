@@ -15,6 +15,10 @@ concurrency:
   group: ci-${{ github.event_name }}-${{ github.sha }}
   cancel-in-progress: false
 
+# Least privilege for every job: checkout only needs to read repo contents.
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
