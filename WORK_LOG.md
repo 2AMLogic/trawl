@@ -7,6 +7,7 @@ Maintained by the Loom Guide role; entries are appended automatically.
 
 ### 2026-12-05
 
+- **PR #189**: chore(deps): Bump cross-spawn from 7.0.6 to 7.1.2
 - **PR #188**: feat: normalise percent-encoding in robots.txt path matching
 - **PR #187**: chore: add macOS test job alongside Ubuntu matrix
 - **Issue #185** (closed): Normalise percent-encoding on both sides of robots.txt path matching (RFC 9309 §2.2.2)
