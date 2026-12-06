@@ -4,7 +4,7 @@ Roadmap generated from current GitHub label state by the Loom Guide role.
 The region between the markers is machine-generated and overwritten wholesale.
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-05T22:30:34Z (snapshot; compare against live labels)_
+_Generated: 2026-12-06T22:45:43Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -51,7 +51,7 @@ _None._
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
-- **#189**: chore(deps): Bump cross-spawn from 7.0.6 to 7.1.2
+_None._
 
 ## Proposed
 
@@ -78,7 +78,7 @@ _None._
 | In Progress (`loom:building`) | 0 |
 | Held, no other bucket | 1 |
 | PRs awaiting review | 0 |
-| Approved PRs awaiting merge | 1 |
+| Approved PRs awaiting merge | 0 |
 | Curated | 0 |
 | Architect / Hermit proposals | 0 |
 | Active epics | 0 |
