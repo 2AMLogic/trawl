@@ -19,7 +19,7 @@ import {
 	renderOptionsFor,
 	truncate,
 } from "../src/mcp.mjs";
-import { DEFAULT_MAX_SCROLLS } from "../src/render.mjs";
+import { DEFAULT_MAX_SCROLLS, WAIT_UNTIL as RENDER_WAIT_UNTIL } from "../src/render.mjs";
 import { browserOpts as opts, fixtureUrl as sharedFixtureUrl } from "./helpers.mjs";
 
 // A render stub that records what it was handed and replays a canned result.
@@ -272,6 +272,18 @@ test("rejects a wait_until outside the enum, naming the allowed values", () => {
 		() => renderOptionsFor("fetch_links", { url: "u", wait_until: 42 }),
 		/"wait_until" must be one of: load, domcontentloaded, networkidle/,
 	);
+	// render() and the CLI take Playwright's `commit` and legacy
+	// `networkidle0` too (#193); this surface advertises exactly three.
+	for (const extra of ["commit", "networkidle0"]) {
+		assert.throws(
+			() => renderOptionsFor("fetch_page", { url: "u", wait_until: extra }),
+			/"wait_until" must be one of: load, domcontentloaded, networkidle/,
+		);
+	}
+});
+
+test("WAIT_UNTIL is render()'s list, re-exported rather than copied", () => {
+	assert.ok(WAIT_UNTIL === RENDER_WAIT_UNTIL);
 });
 
 test("rejects non-numeric and out-of-range load controls on both tools", () => {

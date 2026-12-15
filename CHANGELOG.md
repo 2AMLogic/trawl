@@ -40,6 +40,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fetched. The longest match is still the rule as written, and a denial
   still quotes the rule line as written.
 
+### Fixed
+
+- **A bad `--wait-until`, `--timeout` or `--settle` fails before any
+  request, and a blank value is no longer silently taken as `0` or the
+  default (#193).** An unknown `--wait-until`, or a `--timeout`/`--settle`
+  that is not a non-negative number, used to pass straight to Playwright and
+  fail — or quietly do nothing — only once the run had already reserved a
+  page-budget slot, fetched `robots.txt` and launched a browser, so a typo
+  in a script spent real budget. All three are now checked up front, like a
+  bad `--format` or `--viewport`, and exit 1 before any budget, network or
+  browser work. A blank value is rejected the same way: `--timeout ""` and
+  `--timeout "   "` used to pass as `0`, which disables the navigation
+  timeout, `--settle ""` used to become `0`, and `--viewport ""` used to
+  fall back to the default. `--timeout 0` and `--settle 0` are unchanged.
+  Library: `render()` rejects the same way, before the cooldown check, the
+  budget reservation, `robots.txt`, pacing or a browser launch, when
+  `waitUntil`, `timeout` or `settle` is invalid — `timeout` and `settle`
+  must be numbers, so a numeric string, `NaN`, `Infinity`, a negative value,
+  `null` or an explicit `undefined` is rejected rather than handed to
+  Playwright. `WAIT_UNTIL` (`load`, `domcontentloaded`, `networkidle`) is
+  exported from `src/render.mjs` and re-exported by `src/mcp.mjs`, the one
+  list behind the MCP `wait_until` enum, the `--help` line and the error
+  messages. Playwright's `commit` and its legacy `networkidle0` alias keep
+  working for the CLI and the library without being advertised, and the
+  MCP `wait_until` enum and the `timeout_ms` minimum of 1 are unchanged.
+
 ## [0.5.0] - 2026-11-19
 
 trawl now limits load by rate and volume instead of by `robots.txt`: reads

@@ -36,9 +36,11 @@ import {
 	BudgetError,
 	CooldownError,
 	FORMATS,
+	WAIT_UNTIL,
 	normalizeClickSteps,
 	normalizeScrollOptions,
 	render,
+	validateWaitUntil,
 } from "./render.mjs";
 
 // The profile directory `trawl login` writes to when neither --profile nor
@@ -96,7 +98,7 @@ Options:
                             page.
       --max-scrolls <n>    Cap on --scroll steps              (default: 3)
       --settle <ms>        Extra pause after load                (default: 0)
-      --wait-until <ev>    load | domcontentloaded | networkidle
+      --wait-until <ev>    ${WAIT_UNTIL.join(" | ")}
                                                         (default: networkidle)
                             networkidle never fires on pages that hold a
                             socket open (websockets, SSE); trawl retries once
@@ -346,7 +348,9 @@ export function parseArgs(argv) {
 }
 
 function toNumber(value, flag) {
-	const n = Number(value);
+	// Number("") and Number("  ") are 0: a blank duration must not pass as
+	// one — as `--timeout` that would silently disable the timeout.
+	const n = String(value).trim() === "" ? NaN : Number(value);
 	if (!Number.isFinite(n) || n < 0) {
 		throw new Error(`${flag} expects a non-negative number, got "${value}"`);
 	}
@@ -420,9 +424,26 @@ export async function main(argv, deps = {}) {
 	}
 
 	// Parsed up front so a malformed value fails before any browser launches.
-	const viewport = args["--viewport"]
-		? parseViewport(args["--viewport"])
-		: undefined;
+	// Presence is `!== undefined`, not truthiness: an empty value is a
+	// malformed one to reject, not an absent flag to default.
+	const viewport =
+		args["--viewport"] !== undefined
+			? parseViewport(args["--viewport"])
+			: undefined;
+	// The load controls too, so a bad value exits before render() reserves a
+	// budget slot or fetches anything (render() checks them as well, for
+	// library callers). `0` passes through for both durations.
+	const settle =
+		args["--settle"] !== undefined
+			? toNumber(args["--settle"], "--settle")
+			: 0;
+	const timeout =
+		args["--timeout"] !== undefined
+			? toNumber(args["--timeout"], "--timeout")
+			: 30000;
+	if (args["--wait-until"] !== undefined) {
+		validateWaitUntil(args["--wait-until"], "--wait-until");
+	}
 	const minIntervalMs =
 		args["--min-interval"] === undefined
 			? undefined
@@ -460,11 +481,9 @@ export async function main(argv, deps = {}) {
 		...(click ? { click } : {}),
 		...(scrolls ? { scroll: scrolls } : {}),
 		...(maxScrolls !== undefined ? { maxScrolls } : {}),
-		settle: args["--settle"] ? toNumber(args["--settle"], "--settle") : 0,
+		settle,
 		waitUntil: args["--wait-until"] ?? "networkidle",
-		timeout: args["--timeout"]
-			? toNumber(args["--timeout"], "--timeout")
-			: 30000,
+		timeout,
 		userAgent: args["--user-agent"],
 		executablePath: args["--executable-path"],
 		har: args["--har"],

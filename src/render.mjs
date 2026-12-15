@@ -96,6 +96,42 @@ export function redactHarFile(path) {
 
 export const FORMATS = ["text", "html", "links", "title", "markdown"];
 
+// The advertised navigation conditions, in Playwright's order. The MCP
+// surface's enum (src/mcp.mjs) is this list exactly, and so is the
+// `--wait-until` line in the CLI's help: one declaration, like `FORMATS`.
+export const WAIT_UNTIL = ["load", "domcontentloaded", "networkidle"];
+
+// What the preflight actually lets through. `waitUntil` has always been
+// forwarded to `page.goto()` unchanged, which also takes Playwright's
+// `commit` and its legacy `networkidle0` alias for `networkidle`, so a check
+// against `WAIT_UNTIL` alone would have broken inputs that work. Neither is
+// advertised; both keep working.
+const ACCEPTED_WAIT_UNTIL = [...WAIT_UNTIL, "commit", "networkidle0"];
+
+// Validated before any network or browser work, like the format check in
+// `render()`; the CLI calls it with its own flag name.
+export function validateWaitUntil(value, label = "waitUntil") {
+	if (typeof value !== "string" || !ACCEPTED_WAIT_UNTIL.includes(value)) {
+		throw new Error(
+			`${label} expects one of: ${ACCEPTED_WAIT_UNTIL.join(", ")}, got "${value}"`,
+		);
+	}
+	return value;
+}
+
+// A duration option, `timeout` or `settle`: a finite number >= 0. `0` is
+// valid for both — Playwright reads it as "no timeout", and it is `settle`'s
+// own default. A numeric string is not: the value reaches Playwright as
+// given, and its timeouts are typed `number`.
+function validateDuration(value, label) {
+	if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+		throw new Error(
+			`${label} expects a non-negative number of milliseconds, got "${value}"`,
+		);
+	}
+	return value;
+}
+
 const DEFAULTS = {
 	format: "text",
 	waitUntil: "networkidle",
@@ -751,6 +787,15 @@ export async function render(url, options = {}) {
 	if (opts.minIntervalMs !== undefined) {
 		validateMinInterval(opts.minIntervalMs, "minIntervalMs");
 	}
+
+	// The load controls, for the same reason: an unknown `waitUntil` or a
+	// nonsensical `timeout`/`settle` is a caller bug that Playwright would
+	// only reject at navigation — after this call has reserved a budget slot,
+	// fetched robots.txt and launched a browser. `0` stays valid for both
+	// durations.
+	validateWaitUntil(opts.waitUntil);
+	validateDuration(opts.timeout, "timeout");
+	validateDuration(opts.settle, "settle");
 
 	// Validated here for the same reason: a malformed click list is a caller
 	// bug, and must not cost a robots.txt request or a browser launch. The
