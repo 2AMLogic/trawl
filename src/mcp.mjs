@@ -16,6 +16,7 @@ import { readFileSync } from "node:fs";
 import {
 	DEFAULT_MAX_SCROLLS,
 	FORMATS,
+	WAIT_UNTIL,
 	normalizeScrollOptions,
 	normalizeScrollSteps,
 	render,
@@ -55,11 +56,13 @@ export function truncate(body, limit) {
 // (`--wait-until domcontentloaded --settle <ms>`) and every such page waited
 // out the full default timeout before the automatic retry.
 
-// `render()`'s accepted navigation conditions, in Playwright's order. Declared
-// here because `render()` passes the value straight through and has no list to
-// import; this is the MCP surface's single source of truth, feeding both the
-// schema enum and the rejection message so the two cannot drift.
-export const WAIT_UNTIL = ["load", "domcontentloaded", "networkidle"];
+// `render()`'s navigation conditions, declared in `render.mjs` next to
+// `FORMATS` (it preflights `waitUntil` against them) and re-exported here so
+// the existing import keeps working. The MCP surface advertises exactly these
+// three — the schema enum and the rejection message both derive from this one
+// list, so the two cannot drift — while `render()` and the CLI also keep
+// accepting Playwright's `commit` and legacy `networkidle0`.
+export { WAIT_UNTIL };
 
 // One bound for both millisecond controls, in the spirit of
 // `ROBOTS_TIMEOUT_MS`'s "one fixed, sane budget": an agent that can ask a

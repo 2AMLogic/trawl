@@ -461,6 +461,147 @@ test("rejects a bad --min-interval before making any request", async () => {
 	assert.equal(s.hits.length, 0);
 });
 
+// --- load-control preflight (#193): --wait-until, --timeout, --settle ---
+//
+// A malformed value for any of these — an unknown condition, or a blank or
+// non-numeric duration — is rejected by main() before render() is called, so
+// it costs no budget slot, no robots.txt request and no browser. Each case
+// is `[argv, stderr]`.
+
+const BAD_OPTION_CASES = [
+	[
+		["--wait-until", "bogus"],
+		/--wait-until expects one of: load, domcontentloaded, networkidle, commit, networkidle0, got "bogus"/,
+	],
+	[
+		["--wait-until="],
+		/--wait-until expects one of: load, domcontentloaded, networkidle, commit, networkidle0, got ""/,
+	],
+	[["--timeout", ""], /--timeout expects a non-negative number, got ""/],
+	[["--timeout="], /--timeout expects a non-negative number, got ""/],
+	[
+		["--timeout", "   "],
+		/--timeout expects a non-negative number, got "   "/,
+	],
+	[["--settle", ""], /--settle expects a non-negative number, got ""/],
+	[["--settle="], /--settle expects a non-negative number, got ""/],
+	[
+		["--settle", "   "],
+		/--settle expects a non-negative number, got "   "/,
+	],
+	[
+		["--viewport", ""],
+		/--viewport expects <width>x<height>, e\.g\. 1280x800, got ""/,
+	],
+	[
+		["--viewport="],
+		/--viewport expects <width>x<height>, e\.g\. 1280x800, got ""/,
+	],
+];
+
+// main() with render() replaced: `calls` records each render() invocation.
+async function runMainStubbed(argv, calls) {
+	const out = [];
+	const write = process.stdout.write;
+	process.stdout.write = (s) => out.push(String(s));
+	try {
+		const code = await main(argv, {
+			render: async (url, options) => {
+				calls.push({ url, options });
+				return { body: "ok", status: 200, url, screenshot: null, waitUntilFallback: null };
+			},
+		});
+		return { code, stdout: out.join("") };
+	} finally {
+		process.stdout.write = write;
+	}
+}
+
+test("a malformed --wait-until, --timeout, --settle or --viewport value rejects before render() is called", async () => {
+	for (const [flagArgs, expected] of BAD_OPTION_CASES) {
+		const calls = [];
+		await assert.rejects(
+			runMainStubbed(["https://example.com", ...flagArgs], calls),
+			expected,
+		);
+		assert.deepEqual(calls, [], `render() was reached for ${flagArgs.join(" ")}`);
+	}
+});
+
+test("a malformed load-control value exits 1 through the bin before any budget, network or browser work", async () => {
+	const TRAWL_STATE_DIR = tempDir("trawl-state-");
+	const { link, cleanup } = binLink();
+	try {
+		for (const [flagArgs, expected] of BAD_OPTION_CASES) {
+			// Non-loopback on purpose: the budget governs that origin
+			// (#164), and a render() that got past its option checks would
+			// have reserved a slot — writing state — before fetching
+			// robots.txt or resolving a browser. .test never resolves and
+			// --executable-path points nowhere, so a regression would stop
+			// at an unresolvable robots.txt, never a page or a browser.
+			const { code, stdout, stderr } = await runBin(
+				link,
+				[
+					"https://example.test/page",
+					"--executable-path",
+					NO_SUCH_CHROME,
+					...flagArgs,
+				],
+				{ TRAWL_STATE_DIR },
+			);
+			assert.equal(code, 1, `${flagArgs.join(" ")}: ${stderr}`);
+			assert.equal(stdout, "", `${flagArgs.join(" ")} wrote to stdout`);
+			assert.match(stderr, expected);
+		}
+	} finally {
+		cleanup();
+	}
+	assert.deepEqual(readdirSync(TRAWL_STATE_DIR), []);
+});
+
+test("--timeout 0 and --settle 0 pass 0 through, and every accepted --wait-until reaches render() as given", async () => {
+	const calls = [];
+	const { code } = await runMainStubbed(
+		["https://example.com", "--timeout", "0", "--settle", "0"],
+		calls,
+	);
+	assert.equal(code, 0);
+	assert.equal(calls.length, 1);
+	assert.equal(calls[0].options.timeout, 0);
+	assert.equal(calls[0].options.settle, 0);
+
+	// `commit` and `networkidle0` are Playwright's, unadvertised: they keep
+	// working (#193).
+	for (const ev of [
+		"load",
+		"domcontentloaded",
+		"networkidle",
+		"commit",
+		"networkidle0",
+	]) {
+		const calls = [];
+		await runMainStubbed(["https://example.com", "--wait-until", ev], calls);
+		assert.equal(calls.length, 1, ev);
+		assert.equal(calls[0].options.waitUntil, ev);
+	}
+
+	// Ordinary values and omissions are unchanged.
+	const plain = [];
+	await runMainStubbed(
+		["https://example.com", "--timeout", "5000", "--settle", "250", "--viewport", "800x600"],
+		plain,
+	);
+	assert.equal(plain[0].options.timeout, 5000);
+	assert.equal(plain[0].options.settle, 250);
+	assert.deepEqual(plain[0].options.viewport, { width: 800, height: 600 });
+	const omitted = [];
+	await runMainStubbed(["https://example.com"], omitted);
+	assert.equal(omitted[0].options.timeout, 30000);
+	assert.equal(omitted[0].options.settle, 0);
+	assert.equal(omitted[0].options.waitUntil, "networkidle");
+	assert.equal(omitted[0].options.viewport, undefined);
+});
+
 test("two separate trawl processes are spaced by --min-interval (via the bin symlink)", async () => {
 	const TRAWL_STATE_DIR = tempDir("trawl-state-");
 	const s = await serve({ "/robots.txt": "User-agent: *\nAllow: /\n" }, { stateDir: TRAWL_STATE_DIR });

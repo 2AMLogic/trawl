@@ -5,6 +5,7 @@
 import assert from "node:assert/strict";
 import {
 	existsSync,
+	mkdirSync,
 	mkdtempSync,
 	readdirSync,
 	readFileSync,
@@ -14,9 +15,12 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { createBudgetStore } from "../src/budget.mjs";
+import { createCooldownStore } from "../src/cooldown.mjs";
 import {
 	AuthWallError,
 	BlockedError,
+	WAIT_UNTIL,
 	detectAuthWall,
 	detectChallenge,
 	render,
@@ -1231,6 +1235,126 @@ test("an explicit non-networkidle wait condition still fails on timeout, unretri
 			timeout: 2000,
 		}),
 	);
+});
+
+// --- load-control preflight (#193) ---
+//
+// `waitUntil`, `timeout` and `settle` are checked at the top of render(),
+// next to the format check. A bad value used to be rejected only by
+// Playwright, at navigation — after the call had checked the cooldown,
+// reserved a page-budget slot, fetched robots.txt and launched a browser.
+// Every case uses a non-loopback origin (the budget governs those, #164)
+// with an injected `fetch` and a state dir of its own, so "untouched" is a
+// look at the disk rather than an inference.
+
+const REMOTE_ORIGIN = "https://example.test";
+
+const preflightStateDir = () =>
+	mkdtempSync(path.join(tmpdir(), "trawl-preflight-state-"));
+
+const DURATION_ERROR = (key, got) =>
+	new RegExp(`${key} expects a non-negative number of milliseconds, got "${got}"`);
+
+const BAD_LOAD_OPTIONS = [
+	[
+		"waitUntil",
+		"bogus",
+		/waitUntil expects one of: load, domcontentloaded, networkidle, commit, networkidle0, got "bogus"/,
+	],
+	["waitUntil", "", /waitUntil expects one of: .*got ""/],
+	["waitUntil", null, /waitUntil expects one of: .*got "null"/],
+	["waitUntil", 7, /waitUntil expects one of: .*got "7"/],
+	// `{ ...DEFAULTS, ...options }` does not skip an explicit undefined: it
+	// would clobber the default, and Playwright would quietly use its own.
+	["waitUntil", undefined, /waitUntil expects one of: .*got "undefined"/],
+	["timeout", -1, DURATION_ERROR("timeout", "-1")],
+	["timeout", Number.NaN, DURATION_ERROR("timeout", "NaN")],
+	["timeout", Number.POSITIVE_INFINITY, DURATION_ERROR("timeout", "Infinity")],
+	["timeout", "5000", DURATION_ERROR("timeout", "5000")],
+	["timeout", null, DURATION_ERROR("timeout", "null")],
+	["timeout", undefined, DURATION_ERROR("timeout", "undefined")],
+	["settle", "fast", DURATION_ERROR("settle", "fast")],
+	["settle", -1, DURATION_ERROR("settle", "-1")],
+	["settle", Number.NaN, DURATION_ERROR("settle", "NaN")],
+	["settle", Number.POSITIVE_INFINITY, DURATION_ERROR("settle", "Infinity")],
+	["settle", undefined, DURATION_ERROR("settle", "undefined")],
+];
+
+for (const [key, value, expected] of BAD_LOAD_OPTIONS) {
+	test(`rejects ${key}: ${String(value)} before the cooldown, budget, robots.txt or browser`, async () => {
+		const stateDir = preflightStateDir();
+		const budget = createBudgetStore({ stateDir });
+		let fetched = 0;
+		await assert.rejects(
+			() =>
+				render(`${REMOTE_ORIGIN}/page`, {
+					...NO_BROWSER,
+					stateDir,
+					[key]: value,
+					fetch: async () => {
+						fetched++;
+						return new Response("");
+					},
+				}),
+			expected,
+		);
+		assert.equal(fetched, 0, "fetched robots.txt");
+		assert.equal(
+			existsSync(budget.statePathFor(REMOTE_ORIGIN)),
+			false,
+			"a budget record was written",
+		);
+		assert.deepEqual(readdirSync(stateDir), []);
+	});
+}
+
+test("the load-control checks run before the cooldown and budget gates, and leave a spent budget as it was", async () => {
+	const stateDir = preflightStateDir();
+	// A spent hour and a fresh block for the origin: either gate would refuse
+	// the render, with its own error, if it ran before the option checks.
+	const budget = createBudgetStore({ stateDir });
+	mkdirSync(budget.dir, { recursive: true });
+	const record = JSON.stringify({
+		version: 1,
+		attempts: Array.from({ length: 60 }, (_, i) => Date.now() - 1000 * i).sort(
+			(a, b) => a - b,
+		),
+	});
+	writeFileSync(budget.statePathFor(REMOTE_ORIGIN), record);
+	await createCooldownStore({ stateDir }).recordFailure(REMOTE_ORIGIN, { status: 403 });
+	let fetched = 0;
+	await assert.rejects(
+		() =>
+			render(`${REMOTE_ORIGIN}/page`, {
+				...NO_BROWSER,
+				stateDir,
+				waitUntil: "bogus",
+				fetch: async () => {
+					fetched++;
+					return new Response("");
+				},
+			}),
+		/waitUntil expects one of:/,
+	);
+	assert.equal(fetched, 0);
+	assert.equal(readFileSync(budget.statePathFor(REMOTE_ORIGIN), "utf8"), record);
+});
+
+test("every accepted waitUntil, and timeout 0 / settle 0, get past the checks", async () => {
+	// A file: URL and no Chromium: a run that passes the checks reaches
+	// browser resolution — the step after every gate the checks protect —
+	// and stops there, with no network at all.
+	const url = fixtureUrl("<!doctype html><title>P</title><h1>Preflight</h1>", "preflight.html");
+	for (const waitUntil of [...WAIT_UNTIL, "commit", "networkidle0"]) {
+		await assert.rejects(
+			() => render(url, { ...NO_BROWSER, waitUntil, timeout: 0, settle: 0 }),
+			/Chromium binary not found/,
+		);
+	}
+});
+
+test("WAIT_UNTIL is the three advertised conditions", () => {
+	assert.deepEqual(WAIT_UNTIL, ["load", "domcontentloaded", "networkidle"]);
 });
 
 // --- cross-run pacing (#38) ---
