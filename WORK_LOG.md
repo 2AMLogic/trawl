@@ -5,6 +5,11 @@ Maintained by the Loom Guide role; entries are appended automatically.
 
 ## Entries
 
+### 2026-12-15
+
+- **PR #194**: fix: preflight wait-until, timeout and settle before any request
+- **Issue #193** (closed): Preflight waitUntil, timeout, settle, and blank CLI option values before budget reservation or network/browser work
+
 ### 2026-12-05
 
 - **PR #189**: chore(deps): Bump cross-spawn from 7.0.6 to 7.1.2
