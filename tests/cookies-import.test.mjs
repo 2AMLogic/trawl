@@ -71,6 +71,10 @@ function har(ua) {
 
 const CURL = `curl 'https://shop.example.com/cart' -A 'Mozilla/5.0 (X11; Linux x86_64; rv:131.0) Gecko/20100101 Firefox/131.0' -H 'Cookie: cart=${SENTINEL}; sessionid=${SENTINEL}-s'`;
 
+// The same request with every value attached to its long option after `=`.
+const FIREFOX_UA = "Mozilla/5.0 (X11; Linux x86_64; rv:131.0) Gecko/20100101 Firefox/131.0";
+const CURL_EQ_COOKIES = `curl --url=https://shop.example.com/cart --cookie='cart=${AWKWARD}' --header='Cookie: sessionid=${AWKWARD}-s'`;
+
 function fakeDeps({ profileDir, env = {}, addCookies, existing = false } = {}) {
 	const calls = { launch: [], mkdir: [], chmod: [], added: null };
 	const out = { stdout: [], stderr: [] };
@@ -201,6 +205,27 @@ test("imports a cURL command; its -A User-Agent drives the warning", async () =>
 		assert.deepEqual(calls.added.map((c) => [c.name, c.domain, c.secure]), [["cart", "shop.example.com", true]]);
 		assert.match(text().stdout, /Dropped 1 sign-in cookie \(sessionid\)/);
 		assert.match(text().stderr, /captured by Firefox/);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("imports a cURL command written with --option=value; the attached UA still warns", async () => {
+	// Attached, the URL, both cookie options and the agent were each skipped:
+	// nothing was imported and no warning printed.
+	const dir = tempDir();
+	try {
+		for (const agentOpt of [`--user-agent='${FIREFOX_UA}'`, `--header='User-Agent: ${FIREFOX_UA}'`]) {
+			const file = writeSource(dir, "req.sh", `${CURL_EQ_COOKIES} ${agentOpt}`);
+			const { deps, calls, text } = fakeDeps({ profileDir: "/p" });
+			assert.equal(await runCookiesImport([file, "--profile", "/p"], deps), 0, agentOpt);
+			// The domain is the attached --url; sessionid is a sign-in cookie and is dropped by default.
+			assert.deepEqual(calls.added.map((c) => [c.name, c.domain, c.secure]), [["cart", "shop.example.com", true]], agentOpt);
+			assert.equal(calls.added[0].value, AWKWARD, "fixture lost its value");
+			assert.match(text().stdout, /Dropped 1 sign-in cookie \(sessionid\)/);
+			assert.match(text().stderr, /warning: these cookies were captured by Firefox/);
+			assertNoValue(Object.values(text()), AWKWARD);
+		}
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}

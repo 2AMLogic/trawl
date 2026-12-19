@@ -88,6 +88,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   before the error is reported, instead of leaving the window and its
   browser process running.
 
+- **A `curl` command written as `--option=value` is now read by
+  `trawl cookies import` and `--cookies` (#202).** curl takes a long
+  option's value either as the next word or attached after `=`, and
+  hand-written commands use both. The cURL parser only knew the
+  separate-word form, so an attached value fell through as an unknown
+  flag: `--cookie='a=1'` and `--header='Cookie: a=1'` yielded no cookies
+  (the import stopped with "the file holds no cookies"), `--url=…` was
+  not a URL — a command with no other URL failed with "cURL command has
+  no usable URL", and one with a later positional URL took *that* host as
+  the cookie domain — and `--user-agent='…'` or `--header='User-Agent: …'`
+  gave no User-Agent, so the warning that the cookies were captured by
+  another browser was never printed. Each of the four now takes an
+  attached value, split at the first `=` so the value may contain more
+  (`--url=…/?a=1`, `--cookie='sid=abc; csrf=xyz='`), and an empty attached
+  value such as `--cookie=` is the value rather than the next word. Any
+  other long option with an attached value (`--output=/tmp/x`) leaves the
+  URL that follows it alone. Short options (`-b`, `-H`, `-A`, bundled as
+  before) and the separate-word form are unchanged.
+
 ## [0.5.0] - 2026-11-19
 
 trawl now limits load by rate and volume instead of by `robots.txt`: reads
