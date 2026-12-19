@@ -719,11 +719,26 @@ export async function runLogin(argv, deps = {}) {
 	// 0700 for directories created now, as `cookies import` does: a profile
 	// holds sessions and decides which browser later fetches launch.
 	if (!(deps.existsSync ?? existsSync)(profileDir)) {
-		(deps.mkdirSync ?? mkdirSync)(profileDir, { recursive: true, mode: 0o700 });
-		(deps.chmodSync ?? chmodSync)(profileDir, 0o700);
+		// Create each missing ancestor on its own and open it up before its
+		// child: a recursive mkdir applies the umask to every level, and under
+		// e.g. 0177 a parent without the search bit makes the child unreachable.
+		const mkdir = deps.mkdirSync ?? mkdirSync;
+		const chmod = deps.chmodSync ?? chmodSync;
+		const missing = [profileDir];
+		for (
+			let parent = path.dirname(profileDir);
+			!existsSync(parent) && path.dirname(parent) !== parent;
+			parent = path.dirname(parent)
+		) {
+			missing.unshift(parent);
+		}
+		for (const dir of missing) {
+			mkdir(dir, { recursive: true, mode: 0o700 });
+			chmod(dir, 0o700);
+		}
 	}
 
-	const launch = deps.launchPersistentContext ?? defaultLaunchPersistentContext;
+	const launch =deps.launchPersistentContext ?? defaultLaunchPersistentContext;
 	const waitForUser = deps.waitForUser ?? defaultWaitForUser;
 	const context = await launch(profileDir, { executablePath, headless: false });
 	try {

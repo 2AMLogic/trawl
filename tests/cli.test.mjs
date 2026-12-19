@@ -223,8 +223,10 @@ test("login with no --profile/TRAWL_PROFILE_DIR defaults to defaultProfileDir()"
 	// The mkdirSync call (not the launchPersistentContext call) proves which
 	// directory was actually used — mirrors the TRAWL_PROFILE_DIR-fallback
 	// assertion pattern below.
-	const mkdirCall = mkdirCalls.find((c) => c[0] !== "launch");
-	assert.equal(mkdirCall[0], defaultProfileDir());
+	// (A missing parent such as ~/.trawl is created first, so look for the
+	// profile directory itself rather than the first call.)
+	const mkdirCall = mkdirCalls.find((c) => c[0] === defaultProfileDir());
+	assert.ok(mkdirCall, "expected mkdirSync to create the default profile dir");
 	const stderrText = stderrLines.join("");
 	assert.ok(
 		stderrText.includes(`session to:\n  ${defaultProfileDir()}`),
@@ -1076,6 +1078,34 @@ test("a new profile directory is 0700 whatever the umask; an existing one keeps 
 	} finally {
 		process.umask(umask);
 		if (existsSync(fresh)) chmodSync(fresh, 0o700);
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("a new profile under a missing parent is created, each new level 0700, under a restrictive umask", async () => {
+	const dir = tempDir("trawl-login-parent-");
+	const parent = join(dir, ".trawl");
+	const profile = join(parent, "profile");
+	const umask = process.umask(0o177);
+	try {
+		const code = await runLogin(["https://example.com", "--profile", profile], {
+			env: {},
+			stdout: () => {},
+			stderr: () => {},
+			recordProfileBrowser: () => {},
+			waitForUser: async () => {},
+			resolveHeadedExecutablePath: () => "/fake/chrome",
+			launchPersistentContext: async () => ({
+				newPage: async () => ({ goto: async () => {} }),
+				close: async () => {},
+			}),
+		});
+		assert.equal(code, 0);
+		assert.equal(statSync(parent).mode & 0o777, 0o700);
+		assert.equal(statSync(profile).mode & 0o777, 0o700);
+	} finally {
+		process.umask(umask);
+		for (const p of [profile, parent]) if (existsSync(p)) chmodSync(p, 0o700);
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
