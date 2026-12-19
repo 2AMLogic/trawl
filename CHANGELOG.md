@@ -81,13 +81,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   front rather than after a window has opened. The browser is resolved
   before the profile directory is created, so a missing browser or a bad
   URL leaves no profile directory behind (the default
-  `~/.trawl/profile` included), and a profile directory `trawl login`
-  creates is `0700` whatever the process `umask` (missing parent
-  directories such as `~/.trawl` included), as `trawl cookies import`
-  already did. When the initial navigation fails — unknown host,
-  refused connection — the browser context is closed before the error is
-  reported, instead of leaving the window and its browser process
-  running.
+  `~/.trawl/profile` included). Login sets the profile and any parent
+  directories it creates to `0700` regardless of the process `umask`.
+  Existing directories keep their permissions. When the initial navigation
+  fails — unknown host, refused connection — the browser context is closed
+  before the error is reported, instead of leaving the window and its
+  browser process running.
 
 ## [0.5.0] - 2026-11-19
 

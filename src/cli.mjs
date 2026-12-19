@@ -716,8 +716,7 @@ export async function runLogin(argv, deps = {}) {
 		{ fromEnv: args["--executable-path"] === undefined && env.TRAWL_EXECUTABLE_PATH !== undefined },
 	);
 
-	// 0700 for directories created now, as `cookies import` does: a profile
-	// holds sessions and decides which browser later fetches launch.
+	// A profile holds sessions and decides which browser later fetches launch.
 	if (!(deps.existsSync ?? existsSync)(profileDir)) {
 		// Create each missing ancestor on its own and open it up before its
 		// child: a recursive mkdir applies the umask to every level, and under
@@ -733,8 +732,10 @@ export async function runLogin(argv, deps = {}) {
 			missing.unshift(parent);
 		}
 		for (const dir of missing) {
-			mkdir(dir, { recursive: true, mode: 0o700 });
-			chmod(dir, 0o700);
+			// A previous mkdir can make a path ending in ".." resolve to an
+			// existing parent. mkdir returns undefined if it created nothing.
+			const created = mkdir(dir, { recursive: true, mode: 0o700 });
+			if (created !== undefined) chmod(created, 0o700);
 		}
 	}
 

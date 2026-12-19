@@ -204,7 +204,10 @@ test("login with no --profile/TRAWL_PROFILE_DIR defaults to defaultProfileDir()"
 	};
 	const deps = {
 		env: {},
-		mkdirSync: (dir, options) => mkdirCalls.push([dir, options]),
+		mkdirSync: (dir, options) => {
+			mkdirCalls.push([dir, options]);
+			return dir;
+		},
 		chmodSync: () => {},
 		existsSync: () => false,
 		launchPersistentContext: async (dir, launchOptions) => {
@@ -258,7 +261,10 @@ function fakeLoginDeps({ profileDir, exists = false } = {}) {
 			env: profileDir ? {} : { TRAWL_PROFILE_DIR: "/tmp/env-profile" },
 			stdout: (s) => stdoutLines.push(s),
 			existsSync: () => exists,
-			mkdirSync: (dir, options) => mkdirCalls.push([dir, options]),
+			mkdirSync: (dir, options) => {
+				mkdirCalls.push([dir, options]);
+				return dir;
+			},
 			chmodSync: (dir, mode) => chmodCalls.push([dir, mode]),
 			launchPersistentContext: async (dir, launchOptions) => {
 				mkdirCalls.push(["launch", dir, launchOptions]);
@@ -1012,8 +1018,9 @@ test("login checks the URL, resolves the browser, creates the profile, navigates
 		order.push("resolve");
 		return "/fake/chrome";
 	};
-	deps.mkdirSync = () => {
+	deps.mkdirSync = (dir) => {
 		order.push("mkdir");
+		return dir;
 	};
 	deps.chmodSync = () => {
 		order.push("chmod");
@@ -1079,6 +1086,27 @@ test("a new profile directory is 0700 whatever the umask; an existing one keeps 
 		process.umask(umask);
 		if (existsSync(fresh)) chmodSync(fresh, 0o700);
 		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("login preserves the existing parent's mode when a profile path doubles back", async () => {
+	const parent = tempDir("trawl-login-parent-");
+	// Keep the missing component and ".." intact until the filesystem sees them.
+	const profile = `${parent}/unused/../profile`;
+	const { deps } = fakeLoginDeps({ profileDir: profile });
+	try {
+		chmodSync(parent, 0o750);
+		const code = await runLogin(["https://example.com", "--profile", profile], {
+			...deps,
+			existsSync,
+			mkdirSync,
+			chmodSync,
+		});
+		assert.equal(code, 0);
+		assert.equal(statSync(parent).mode & 0o777, 0o750);
+		assert.equal(statSync(profile).mode & 0o777, 0o700);
+	} finally {
+		rmSync(parent, { recursive: true, force: true });
 	}
 });
 
