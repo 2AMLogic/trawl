@@ -531,6 +531,37 @@ test("cURL: value-taking options are never taken as the URL", () => {
 	assert.throws(() => parseCookies("curl ftp://a.test/ -b x=1"), CookieParseError);
 });
 
+test("cURL: a long option takes its value attached after =", () => {
+	const kv = (cmd) => parseCookies(cmd).map((c) => [c.name, c.value, c.domain]);
+	// Same cookies and domain as the separate-word form. The value is what
+	// follows the first `=`, and may hold more of them.
+	assert.deepEqual(kv("curl --url=https://example.com/path --cookie='a=1; b=2=='"), [
+		["a", "1", "example.com"],
+		["b", "2==", "example.com"],
+	]);
+	assert.deepEqual(kv("curl https://example.com --header='Cookie: session=xyz=1'"), [["session", "xyz=1", "example.com"]]);
+	// First usable URL wins, so a later positional host is not the cookie domain.
+	assert.deepEqual(kv("curl --url=https://example.com/path --cookie='a=1' https://other.example"), [["a", "1", "example.com"]]);
+	// `--url=` may omit the scheme and may hold a query string.
+	assert.deepEqual(kv("curl --url=https://a.test/?a=1&b=2 -b x=1"), [["x", "1", "a.test"]]);
+	assert.deepEqual(kv("curl --url=a.test/path -b x=1"), [["x", "1", "a.test"]]);
+	// Any other option's attached value is not the URL, and does not hide the one after it.
+	assert.deepEqual(kv("curl --output=/tmp/x https://a.test/ -b x=1"), [["x", "1", "a.test"]]);
+	assert.deepEqual(kv("curl --cookie-jar=/tmp/x https://a.test/ -b x=1"), [["x", "1", "a.test"]]);
+});
+
+test("cURL: an empty attached value is the value, not the next word", () => {
+	const kv = (cmd) => parseCookies(cmd).map((c) => [c.name, c.value, c.domain]);
+	// Each empty option leaves the URL and the cookie option after it alone.
+	for (const opt of ["--cookie=''", "--header=", "--url=", "--user-agent=", "--output="]) {
+		assert.deepEqual(kv(`curl ${opt} https://a.test/ -b x=1`), [["x", "1", "a.test"]], opt);
+	}
+	assert.deepEqual(kv("curl --url= -b x=1 https://a.test/"), [["x", "1", "a.test"]]);
+	// `--url=` is an empty URL, so a command with no other URL has none.
+	assert.throws(() => parseCookies("curl --url= -b x=1"), CookieParseError);
+	assert.deepEqual(parseCookies("curl https://a.test/ --cookie=''"), []);
+});
+
 test("authDropped carries names and domains only, never values", () => {
 	const cs = parseCookies(har(harEntry("https://a.test/", `SID=${SENTINEL}`)));
 	const r = filterCookies(cs, { now: NOW });
@@ -584,6 +615,25 @@ test("sourceUserAgent reads -A, --user-agent and -H from a cURL command", () => 
 	// A cookie value that looks like a flag is not mistaken for one.
 	assert.equal(sourceUserAgent("curl https://a.example -b '-A=x' -H 'Cookie: a=-A'"), null);
 	assert.equal(sourceUserAgent("curl https://a.example"), null);
+});
+
+test("sourceUserAgent reads --user-agent=… and --header='User-Agent: …' from a cURL command", () => {
+	assert.equal(sourceUserAgent("curl https://a.example --user-agent='Firefox/135.0'"), "Firefox/135.0");
+	assert.equal(sourceUserAgent("curl https://a.example --header='User-Agent: Firefox/135.0'"), "Firefox/135.0");
+	// Only the first `=` separates the option from its value.
+	assert.equal(sourceUserAgent("curl https://a.example --header='User-Agent: Fx/4; q=1'"), "Fx/4; q=1");
+	// Last one wins, as with a separate value.
+	assert.equal(sourceUserAgent("curl -A 'Fx/1' https://a.example --user-agent=Fx/5"), "Fx/5");
+	// An empty attached agent is the value: no agent, and the URL after it is
+	// not taken for one.
+	assert.equal(sourceUserAgent("curl --user-agent='' https://a.example"), null);
+	assert.equal(sourceUserAgent("curl --user-agent= -A 'Fx/9' https://a.example"), "Fx/9");
+	// An attached --url or other value does not swallow the agent option after it.
+	assert.equal(sourceUserAgent("curl --url=https://a.example -A 'Fx/9'"), "Fx/9");
+	assert.equal(sourceUserAgent("curl --url=https://a.example -H 'User-Agent: Fx/10'"), "Fx/10");
+	assert.equal(sourceUserAgent("curl --output=/tmp/x -A 'Fx/9' https://a.example"), "Fx/9");
+	// Only the User-Agent header counts; an attached Cookie header is not one.
+	assert.equal(sourceUserAgent("curl https://a.example --header='Cookie: User-Agent: Fx/11'"), null);
 });
 
 test("sourceUserAgent is null for cookies.txt and for anything unparseable", () => {

@@ -537,29 +537,43 @@ function curlUrl(word, fromUrlOpt) {
 	}
 }
 
+// One word of a cURL command as an option. A long option keeps its value when
+// it is attached after `=` (`--cookie=a=1`, split at the first `=`); a
+// bundled short-option word (`-sSL`, `-sSc jar`, `-bz=9`) stops at its first
+// value-taking letter, which owns the rest of the word. `value` is null when
+// the option takes its value from the next word, and `opt` is null for a word
+// of boolean short flags only.
+function curlOption(word) {
+	let value = null;
+	let opt = word;
+	if (/^-[^-]/.test(word)) {
+		opt = null;
+		for (let k = 1; k < word.length; k++) {
+			const o = `-${word[k]}`;
+			if (o === "-H" || o === "-b" || CURL_VALUE_OPTS.has(o)) {
+				opt = o;
+				value = word.slice(k + 1) || null;
+				break;
+			}
+		}
+	} else if (word.startsWith("--")) {
+		const eq = word.indexOf("=");
+		if (eq !== -1) {
+			opt = word.slice(0, eq);
+			value = word.slice(eq + 1);
+		}
+	}
+	return { opt, value };
+}
+
 function parseCurl(text) {
 	const words = shellWords(text);
 	let url = null;
 	const cookieStrings = [];
 	for (let i = 1; i < words.length; i++) {
 		const w = words[i];
-		let value = null;
-		let opt = w;
-		if (/^-[^-]/.test(w)) {
-			// Short options, possibly bundled (`-sSL`, `-sSc jar`, `-bz=9`): the
-			// first value-taking letter consumes the rest of the word as its value,
-			// or the next word when nothing follows it, exactly as curl does.
-			opt = null;
-			for (let k = 1; k < w.length; k++) {
-				const o = `-${w[k]}`;
-				if (o === "-H" || o === "-b" || CURL_VALUE_OPTS.has(o)) {
-					opt = o;
-					value = w.slice(k + 1) || null;
-					break;
-				}
-			}
-			if (opt === null) continue; // only boolean flags
-		}
+		const { opt, value } = curlOption(w);
+		if (opt === null) continue; // only boolean flags
 		if (opt === "-H" || opt === "--header") {
 			const header = value ?? words[++i] ?? "";
 			const m = /^cookie\s*:(.*)$/is.exec(header);
@@ -569,7 +583,7 @@ function parseCurl(text) {
 			// A value without "=" is a cookie-jar filename; we never read files.
 			if (c.includes("=")) cookieStrings.push(c);
 		} else if (opt === "--url") {
-			const u = curlUrl(words[++i] ?? "", true);
+			const u = curlUrl(value ?? words[++i] ?? "", true);
 			if (u && !url) url = u;
 		} else if (CURL_VALUE_OPTS.has(opt)) {
 			if (value === null) i++;
@@ -621,22 +635,8 @@ function curlUserAgent(text) {
 	const words = shellWords(text);
 	let agent = null;
 	for (let i = 1; i < words.length; i++) {
-		const w = words[i];
-		let opt = w;
-		let value = null;
-		if (/^-[^-]/.test(w)) {
-			// Same bundled-short-option rule as parseCurl.
-			opt = null;
-			for (let k = 1; k < w.length; k++) {
-				const o = `-${w[k]}`;
-				if (o === "-H" || o === "-b" || CURL_VALUE_OPTS.has(o)) {
-					opt = o;
-					value = w.slice(k + 1) || null;
-					break;
-				}
-			}
-			if (opt === null) continue;
-		}
+		const { opt, value } = curlOption(words[i]);
+		if (opt === null) continue;
 		if (opt === "-A" || opt === "--user-agent") {
 			agent = value ?? words[++i] ?? null;
 		} else if (opt === "-H" || opt === "--header") {
