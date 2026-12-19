@@ -66,6 +66,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   working for the CLI and the library without being advertised, and the
   MCP `wait_until` enum and the `timeout_ms` minimum of 1 are unchanged.
 
+- **`trawl login` checks its arguments before opening anything, supports
+  `--help`, and no longer leaves the browser open when the navigation
+  fails (#199).** `trawl login --help` and `-h` print the usage and exit
+  0; before, `--help` was reported as a missing URL (exit 1) or, given
+  next to a URL, opened a browser. The subcommand now has its own option
+  set — the origin, `--profile`, `--executable-path` and `--help` — so a
+  fetch-only flag (`--format`, `--output`, `--screenshot`, `--click`,
+  `--scroll`, `--har`, `--wait-for`, …) is refused with `Unknown option
+  for trawl login: <flag>` and exit 1 instead of being silently ignored,
+  and `--cookies` and its `--domain`/`--allow`/`--include-auth` filters
+  point at `trawl cookies import`. The origin must be an `http:` or
+  `https:` URL: a malformed one (`not-a-url`, `file:///…`) is refused up
+  front rather than after a window has opened. The browser is resolved
+  before the profile directory is created, so a missing browser or a bad
+  URL leaves no profile directory behind (the default
+  `~/.trawl/profile` included). Login sets the profile and any parent
+  directories it creates to `0700` regardless of the process `umask`.
+  Existing directories keep their permissions. When the initial navigation
+  fails — unknown host, refused connection — the browser context is closed
+  before the error is reported, instead of leaving the window and its
+  browser process running.
+
 - **A `curl` command written as `--option=value` is now read by
   `trawl cookies import` and `--cookies` (#202).** curl takes a long
   option's value either as the next word or attached after `=`, and

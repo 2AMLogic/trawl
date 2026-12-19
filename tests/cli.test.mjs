@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { readdirSync } from "node:fs";
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	readdirSync,
+	rmSync,
+	statSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -11,6 +18,7 @@ import {
 	isMainModule,
 	main,
 	parseArgs,
+	parseLoginArgs,
 	parseViewport,
 	runLogin,
 } from "../src/cli.mjs";
@@ -196,7 +204,12 @@ test("login with no --profile/TRAWL_PROFILE_DIR defaults to defaultProfileDir()"
 	};
 	const deps = {
 		env: {},
-		mkdirSync: (dir, options) => mkdirCalls.push([dir, options]),
+		mkdirSync: (dir, options) => {
+			mkdirCalls.push([dir, options]);
+			return dir;
+		},
+		chmodSync: () => {},
+		existsSync: () => false,
 		launchPersistentContext: async (dir, launchOptions) => {
 			mkdirCalls.push(["launch", dir, launchOptions]);
 			return context;
@@ -213,8 +226,10 @@ test("login with no --profile/TRAWL_PROFILE_DIR defaults to defaultProfileDir()"
 	// The mkdirSync call (not the launchPersistentContext call) proves which
 	// directory was actually used — mirrors the TRAWL_PROFILE_DIR-fallback
 	// assertion pattern below.
-	const mkdirCall = mkdirCalls.find((c) => c[0] !== "launch");
-	assert.equal(mkdirCall[0], defaultProfileDir());
+	// (A missing parent such as ~/.trawl is created first, so look for the
+	// profile directory itself rather than the first call.)
+	const mkdirCall = mkdirCalls.find((c) => c[0] === defaultProfileDir());
+	assert.ok(mkdirCall, "expected mkdirSync to create the default profile dir");
 	const stderrText = stderrLines.join("");
 	assert.ok(
 		stderrText.includes(`session to:\n  ${defaultProfileDir()}`),
@@ -223,11 +238,13 @@ test("login with no --profile/TRAWL_PROFILE_DIR defaults to defaultProfileDir()"
 	assert.match(stderrText, /no --profile\/TRAWL_PROFILE_DIR given/);
 });
 
-function fakeLoginDeps({ profileDir } = {}) {
+function fakeLoginDeps({ profileDir, exists = false } = {}) {
 	const mkdirCalls = [];
+	const chmodCalls = [];
 	const resolverCalls = [];
 	const resolverOpts = [];
 	const recorded = [];
+	const stdoutLines = [];
 	const stderrLines = [];
 	const page = { goto: async () => {} };
 	const gotoCalls = [];
@@ -242,7 +259,13 @@ function fakeLoginDeps({ profileDir } = {}) {
 	return {
 		deps: {
 			env: profileDir ? {} : { TRAWL_PROFILE_DIR: "/tmp/env-profile" },
-			mkdirSync: (dir, options) => mkdirCalls.push([dir, options]),
+			stdout: (s) => stdoutLines.push(s),
+			existsSync: () => exists,
+			mkdirSync: (dir, options) => {
+				mkdirCalls.push([dir, options]);
+				return dir;
+			},
+			chmodSync: (dir, mode) => chmodCalls.push([dir, mode]),
 			launchPersistentContext: async (dir, launchOptions) => {
 				mkdirCalls.push(["launch", dir, launchOptions]);
 				return context;
@@ -260,6 +283,8 @@ function fakeLoginDeps({ profileDir } = {}) {
 		resolverCalls,
 		resolverOpts,
 		mkdirCalls,
+		chmodCalls,
+		stdoutLines,
 		stderrLines,
 		gotoCalls,
 		context,
@@ -790,11 +815,22 @@ test("login still succeeds when the browser cannot be recorded", async () => {
 	assert.match(stderrLines.join(""), /could not record the login browser/);
 });
 
-test("login creates a new profile directory 0700", async () => {
-	const { deps, mkdirCalls } = fakeLoginDeps({ profileDir: "/tmp/p" });
+test("login creates a new profile directory 0700, and sets the mode outright", async () => {
+	const { deps, mkdirCalls, chmodCalls } = fakeLoginDeps({ profileDir: "/tmp/p" });
 	await runLogin(["https://example.com", "--profile", "/tmp/p"], deps);
 	const mkdirCall = mkdirCalls.find((c) => c[0] !== "launch");
 	assert.deepEqual(mkdirCall, ["/tmp/p", { recursive: true, mode: 0o700 }]);
+	assert.deepEqual(chmodCalls, [["/tmp/p", 0o700]]);
+});
+
+test("login leaves an existing profile directory's mode alone", async () => {
+	const { deps, mkdirCalls, chmodCalls } = fakeLoginDeps({ profileDir: "/tmp/p", exists: true });
+	assert.equal(await runLogin(["https://example.com", "--profile", "/tmp/p"], deps), 0);
+	assert.deepEqual(
+		mkdirCalls.map((c) => c[0]),
+		["launch"],
+	);
+	assert.deepEqual(chmodCalls, []);
 });
 
 test("login warns once when the profile's browser marker will be ignored", async () => {
@@ -828,4 +864,445 @@ test("login does not check the marker when recording failed", async () => {
 	};
 	assert.equal(await runLogin(["https://example.com", "--profile", "/tmp/p"], deps), 0);
 	assert.equal(stderrLines.filter((l) => l.includes("could not record")).length, 1);
+});
+
+// --- trawl login preflight (#199) ---
+
+test("parseLoginArgs takes the url, --profile and --executable-path, and --help / -h", () => {
+	assert.deepEqual(
+		parseLoginArgs(["https://example.com", "--profile", "/p", "--executable-path=/opt/chrome"]),
+		{ _: ["https://example.com"], "--profile": "/p", "--executable-path": "/opt/chrome" },
+	);
+	assert.deepEqual(parseLoginArgs(["--profile=p", "https://example.com"]), {
+		_: ["https://example.com"],
+		"--profile": "p",
+	});
+	assert.deepEqual(parseLoginArgs(["-h"]), { _: [], "--help": true });
+	assert.deepEqual(parseLoginArgs(["--help"]), { _: [], "--help": true });
+});
+
+test("parseLoginArgs rejects unknown and fetch-only flags, and a valued flag with no value", () => {
+	const rejected = [
+		"--format",
+		"-f",
+		"--output",
+		"-o",
+		"--screenshot",
+		"--click",
+		"--scroll",
+		"--har",
+		"--wait-for",
+		"--nope",
+	];
+	for (const bad of rejected) {
+		assert.throws(
+			() => parseLoginArgs([bad, "x"]),
+			new Error(`Unknown option for trawl login: ${bad}`),
+			bad,
+		);
+	}
+	assert.throws(
+		() => parseLoginArgs(["--format=json"]),
+		new Error("Unknown option for trawl login: --format"),
+	);
+	assert.throws(() => parseLoginArgs(["--profile"]), new Error("--profile requires a value"));
+	assert.throws(
+		() => parseLoginArgs(["--executable-path"]),
+		new Error("--executable-path requires a value"),
+	);
+});
+
+test("login --help and -h print USAGE and exit 0 before any other check", async () => {
+	for (const argv of [
+		["--help"],
+		["-h"],
+		["https://example.com", "--help"],
+		["-h", "https://example.com", "--profile", "/tmp/p"],
+		["--profile=/tmp/p", "-h"],
+	]) {
+		const { deps, stdoutLines, mkdirCalls, resolverCalls } = fakeLoginDeps({ profileDir: "/tmp/p" });
+		assert.equal(await runLogin(argv, deps), 0, argv.join(" "));
+		assert.match(stdoutLines.join(""), /trawl — curl for the JavaScript web/, argv.join(" "));
+		assert.match(stdoutLines.join(""), /trawl login <origin>/, argv.join(" "));
+		assert.deepEqual(mkdirCalls, [], argv.join(" "));
+		assert.deepEqual(resolverCalls, [], argv.join(" "));
+	}
+});
+
+test("login rejects unknown and fetch-only flags before the browser or the profile is touched", async () => {
+	const cases = [
+		[
+			["https://example.com", "--format", "json"],
+			new Error("Unknown option for trawl login: --format"),
+		],
+		[
+			["https://example.com", "--screenshot", "out.png"],
+			new Error("Unknown option for trawl login: --screenshot"),
+		],
+		[
+			["https://example.com", "--output=page.html"],
+			new Error("Unknown option for trawl login: --output"),
+		],
+		[["https://example.com", "--nope"], new Error("Unknown option for trawl login: --nope")],
+		[
+			["https://example.com", "--cookies", "c.txt"],
+			/^Error: Unknown option for trawl login: --cookies \(.+trawl cookies import.+\)$/,
+		],
+		[
+			["https://example.com", "--domain", "example.com"],
+			/^Error: Unknown option for trawl login: --domain/,
+		],
+		[["https://example.com", "--allow", "a"], /^Error: Unknown option for trawl login: --allow/],
+		[
+			["https://example.com", "--include-auth"],
+			/^Error: Unknown option for trawl login: --include-auth/,
+		],
+	];
+	for (const [argv, expected] of cases) {
+		const { deps, mkdirCalls, resolverCalls } = fakeLoginDeps({ profileDir: "/tmp/p" });
+		await assert.rejects(runLogin(argv, deps), expected, argv.join(" "));
+		assert.deepEqual(mkdirCalls, [], argv.join(" "));
+		assert.deepEqual(resolverCalls, [], argv.join(" "));
+	}
+});
+
+test("login rejects a URL that is not http(s) before the browser or the profile is touched", async () => {
+	for (const bad of [
+		"not-a-url",
+		"example.com",
+		"//example.com",
+		"file:///etc/passwd",
+		"ftp://example.com",
+		"javascript:alert(1)",
+		"data:text/html,x",
+		"https://[bad",
+	]) {
+		const { deps, mkdirCalls, resolverCalls } = fakeLoginDeps({ profileDir: "/tmp/p" });
+		await assert.rejects(
+			runLogin([bad, "--profile", "/tmp/p"], deps),
+			new Error(
+				`trawl login needs an http: or https: URL, e.g. trawl login https://example.com; got "${bad}"`,
+			),
+			bad,
+		);
+		assert.deepEqual(mkdirCalls, [], bad);
+		assert.deepEqual(resolverCalls, [], bad);
+	}
+});
+
+test("login resolves the browser before it creates the profile directory", async () => {
+	for (const withProfile of [true, false]) {
+		const order = [];
+		const { deps, mkdirCalls } = fakeLoginDeps({ profileDir: "/tmp/p" });
+		if (!withProfile) deps.env = {};
+		deps.resolveHeadedExecutablePath = () => {
+			order.push("resolve");
+			throw new Error("no headed browser");
+		};
+		deps.mkdirSync = () => {
+			order.push("mkdir");
+		};
+		await assert.rejects(
+			runLogin(withProfile ? ["https://example.com", "--profile", "/tmp/p"] : ["https://example.com"], deps),
+			/^Error: no headed browser$/,
+		);
+		assert.deepEqual(order, ["resolve"], withProfile ? "--profile" : "default profile");
+		assert.deepEqual(mkdirCalls, []);
+	}
+});
+
+test("login checks the URL, resolves the browser, creates the profile, navigates, then closes once", async () => {
+	const order = [];
+	const { deps, context } = fakeLoginDeps({ profileDir: "/tmp/p" });
+	deps.resolveHeadedExecutablePath = () => {
+		order.push("resolve");
+		return "/fake/chrome";
+	};
+	deps.mkdirSync = (dir) => {
+		order.push("mkdir");
+		return dir;
+	};
+	deps.chmodSync = () => {
+		order.push("chmod");
+	};
+	deps.launchPersistentContext = async () => {
+		order.push("launch");
+		return context;
+	};
+	deps.recordProfileBrowser = () => {
+		order.push("record");
+	};
+	deps.waitForUser = async () => {
+		order.push("waitForUser");
+	};
+	context.newPage = async () => ({
+		goto: async () => {
+			order.push("goto");
+		},
+	});
+	context.close = async () => {
+		order.push("close");
+	};
+
+	assert.equal(await runLogin(["https://example.com", "--profile", "/tmp/p"], deps), 0);
+	assert.deepEqual(order, [
+		"resolve",
+		"mkdir",
+		"chmod",
+		"launch",
+		"record",
+		"goto",
+		"waitForUser",
+		"close",
+	]);
+});
+
+test("a new profile directory is 0700 whatever the umask; an existing one keeps its mode", async () => {
+	const dir = tempDir("trawl-login-profile-");
+	const fresh = join(dir, "fresh");
+	const existing = join(dir, "existing");
+	const umask = process.umask(0o177);
+	const quiet = {
+		env: {},
+		stdout: () => {},
+		stderr: () => {},
+		recordProfileBrowser: () => {},
+		waitForUser: async () => {},
+		resolveHeadedExecutablePath: () => "/fake/chrome",
+		launchPersistentContext: async () => ({
+			newPage: async () => ({ goto: async () => {} }),
+			close: async () => {},
+		}),
+	};
+	try {
+		assert.equal(await runLogin(["https://example.com", "--profile", fresh], quiet), 0);
+		assert.equal(statSync(fresh).mode & 0o777, 0o700);
+
+		mkdirSync(existing, { mode: 0o755 });
+		chmodSync(existing, 0o755);
+		assert.equal(await runLogin(["https://example.com", "--profile", existing], quiet), 0);
+		assert.equal(statSync(existing).mode & 0o777, 0o755);
+	} finally {
+		process.umask(umask);
+		if (existsSync(fresh)) chmodSync(fresh, 0o700);
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("login preserves the existing parent's mode when a profile path doubles back", async () => {
+	const parent = tempDir("trawl-login-parent-");
+	// Keep the missing component and ".." intact until the filesystem sees them.
+	const profile = `${parent}/unused/../profile`;
+	const { deps } = fakeLoginDeps({ profileDir: profile });
+	try {
+		chmodSync(parent, 0o750);
+		const code = await runLogin(["https://example.com", "--profile", profile], {
+			...deps,
+			existsSync,
+			mkdirSync,
+			chmodSync,
+		});
+		assert.equal(code, 0);
+		assert.equal(statSync(parent).mode & 0o777, 0o750);
+		assert.equal(statSync(profile).mode & 0o777, 0o700);
+	} finally {
+		rmSync(parent, { recursive: true, force: true });
+	}
+});
+
+test("a new profile under a missing parent is created, each new level 0700, under a restrictive umask", async () => {
+	const dir = tempDir("trawl-login-parent-");
+	const parent = join(dir, ".trawl");
+	const profile = join(parent, "profile");
+	const umask = process.umask(0o177);
+	try {
+		const code = await runLogin(["https://example.com", "--profile", profile], {
+			env: {},
+			stdout: () => {},
+			stderr: () => {},
+			recordProfileBrowser: () => {},
+			waitForUser: async () => {},
+			resolveHeadedExecutablePath: () => "/fake/chrome",
+			launchPersistentContext: async () => ({
+				newPage: async () => ({ goto: async () => {} }),
+				close: async () => {},
+			}),
+		});
+		assert.equal(code, 0);
+		assert.equal(statSync(parent).mode & 0o777, 0o700);
+		assert.equal(statSync(profile).mode & 0o777, 0o700);
+	} finally {
+		process.umask(umask);
+		for (const p of [profile, parent]) if (existsSync(p)) chmodSync(p, 0o700);
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("login closes the browser context exactly once when anything after launch fails", async () => {
+	const failure = new Error("Target page, context or browser has been closed");
+	const cases = [
+		[
+			"pages()",
+			(context) => {
+				context.pages = () => {
+					throw failure;
+				};
+			},
+		],
+		[
+			"newPage()",
+			(context) => {
+				context.newPage = async () => {
+					throw failure;
+				};
+			},
+		],
+		[
+			"page.goto()",
+			(context) => {
+				context.newPage = async () => ({
+					goto: async () => {
+						throw failure;
+					},
+				});
+			},
+		],
+		[
+			"waitForUser()",
+			(context, deps) => {
+				deps.waitForUser = async () => {
+					throw failure;
+				};
+			},
+		],
+	];
+	for (const [where, breakIt] of cases) {
+		let closed = 0;
+		const { deps, context, stderrLines } = fakeLoginDeps({ profileDir: "/tmp/p" });
+		breakIt(context, deps);
+		context.close = async () => {
+			closed++;
+		};
+		await assert.rejects(
+			runLogin(["https://example.com", "--profile", "/tmp/p"], deps),
+			(err) => err === failure,
+			where,
+		);
+		assert.equal(closed, 1, where);
+		assert.doesNotMatch(stderrLines.join(""), /Session saved/, where);
+	}
+});
+
+test("login awaits context.close() before rejecting with the navigation error", async () => {
+	const events = [];
+	const { deps, context } = fakeLoginDeps({ profileDir: "/tmp/p" });
+	context.newPage = async () => ({
+		goto: async () => {
+			events.push("goto");
+			throw new Error(
+				"page.goto: net::ERR_CONNECTION_REFUSED at https://example.test/",
+			);
+		},
+	});
+	context.close = async () => {
+		events.push("close:start");
+		await new Promise((resolve) => setTimeout(resolve, 30));
+		events.push("close:done");
+	};
+
+	await assert.rejects(
+		runLogin(["https://example.com", "--profile", "/tmp/p"], deps),
+		/page\.goto: net::ERR_CONNECTION_REFUSED/,
+	);
+	assert.deepEqual(events, ["goto", "close:start", "close:done"]);
+});
+
+test("login rejects with the original error even when closing the context fails", async () => {
+	const navError = new Error(
+		"page.goto: net::ERR_NAME_NOT_RESOLVED at https://example.test/",
+	);
+	for (const close of [
+		async () => {
+			throw new Error("Target page, context or browser has been closed");
+		},
+		() => {
+			throw new TypeError("close is not a function");
+		},
+	]) {
+		const { deps, context } = fakeLoginDeps({ profileDir: "/tmp/p" });
+		context.newPage = async () => ({
+			goto: async () => {
+				throw navError;
+			},
+		});
+		context.close = close;
+		await assert.rejects(
+			runLogin(["https://example.com", "--profile", "/tmp/p"], deps),
+			(err) => err === navError,
+		);
+	}
+});
+
+test("through the bin: login --help prints USAGE, exits 0 and creates no profile", async () => {
+	const dir = tempDir("trawl-login-help-");
+	const profile = join(dir, "profile");
+	const { link, cleanup } = binLink();
+	const env = { TRAWL_PROFILE_DIR: profile, TRAWL_EXECUTABLE_PATH: NO_SUCH_CHROME };
+	try {
+		const plain = await runBin(link, ["--help"], env);
+		assert.equal(plain.code, 0, plain.stderr);
+		for (const args of [
+			["login", "--help"],
+			["login", "-h"],
+			["login", "https://example.com", "--help"],
+			["login", "--profile", profile, "-h"],
+		]) {
+			const { code, stdout, stderr } = await runBin(link, args, env);
+			assert.equal(code, 0, `${args.join(" ")}: ${stderr}`);
+			assert.equal(stdout, plain.stdout, args.join(" "));
+			assert.equal(stderr, "", args.join(" "));
+		}
+		assert.equal(existsSync(profile), false);
+	} finally {
+		cleanup();
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("through the bin: a login refused up front, for URL, flag or browser, leaves no profile", async () => {
+	const dir = tempDir("trawl-login-preflight-");
+	const profile = join(dir, "profile");
+	const { link, cleanup } = binLink();
+	const env = { TRAWL_PROFILE_DIR: profile, TRAWL_EXECUTABLE_PATH: NO_SUCH_CHROME };
+	const runs = [
+		[
+			["login", "not-a-url"],
+			/trawl: trawl login needs an http: or https: URL, e\.g\. trawl login https:\/\/example\.com; got "not-a-url"\n$/,
+		],
+		[
+			["login", "https://example.com", "--format", "json"],
+			/trawl: Unknown option for trawl login: --format\n$/,
+		],
+		[
+			["login", "https://example.com", "--screenshot", "out.png"],
+			/trawl: Unknown option for trawl login: --screenshot\n$/,
+		],
+		[
+			["login", "https://example.com", "--cookies", "c.txt"],
+			/trawl: Unknown option for trawl login: --cookies \(.+trawl cookies import.+\)\n$/,
+		],
+		[["login", "https://example.com"], /trawl: Chromium binary not found at: /],
+	];
+	try {
+		for (const [args, expected] of runs) {
+			const { code, stdout, stderr } = await runBin(link, args, env);
+			assert.equal(code, 1, `${args.join(" ")}: ${stderr}`);
+			assert.equal(stdout, "", `${args.join(" ")} wrote to stdout`);
+			assert.match(stderr, expected, args.join(" "));
+		}
+		assert.equal(existsSync(profile), false);
+	} finally {
+		cleanup();
+		rmSync(dir, { recursive: true, force: true });
+	}
 });

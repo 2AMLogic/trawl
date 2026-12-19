@@ -632,6 +632,43 @@ function robotsOmitted(args, cookies) {
 	return robotsCookieHeader(cookies, `${target.origin}/robots.txt`).omitted;
 }
 
+const LOGIN_VALUED = new Set(["--profile", "--executable-path"]);
+
+function loginOptionHint(key) {
+	if (key === "--cookies") {
+		return ' (to keep cookies in a profile use "trawl cookies import")';
+	}
+	if (COOKIE_FILTER_FLAGS.includes(key)) {
+		return ' (only valid next to --cookies on a fetch, or with "trawl cookies import")';
+	}
+	return "";
+}
+
+export function parseLoginArgs(argv) {
+	const out = { _: [] };
+	for (let i = 0; i < argv.length; i++) {
+		const arg = argv[i] === "-h" ? "--help" : argv[i];
+		if (!arg.startsWith("-") || arg === "-") {
+			out._.push(arg);
+			continue;
+		}
+		const eq = arg.indexOf("=");
+		const key = eq > -1 ? arg.slice(0, eq) : arg;
+		if (LOGIN_VALUED.has(key)) {
+			const value = eq > -1 ? arg.slice(eq + 1) : argv[++i];
+			if (value === undefined) throw new Error(`${key} requires a value`);
+			out[key] = value;
+			continue;
+		}
+		if (eq < 0 && arg === "--help") {
+			out[arg] = true;
+			continue;
+		}
+		throw new Error(`Unknown option for trawl login: ${key}${loginOptionHint(key)}`);
+	}
+	return out;
+}
+
 // `trawl login <origin>` — open a *headed* browser against a persistent
 // profile directory, let a human sign in, and close. Because the profile is
 // persistent, nothing extra needs to be saved on close: the same directory
@@ -642,10 +679,14 @@ function robotsOmitted(args, cookies) {
 // a real (headed) Chromium — mirrors the `deps` pattern in mcp.mjs.
 export async function runLogin(argv, deps = {}) {
 	const env = deps.env ?? process.env;
-	const args = parseArgs(argv);
-	// parseArgs knows the fetch-only cookie flags; login takes none of them.
-	const fetchOnly = ["--cookies", ...COOKIE_FILTER_FLAGS].find((f) => args[f] !== undefined);
-	if (fetchOnly) throw new Error(`Unknown option: ${fetchOnly}`);
+	const stdout = deps.stdout ?? ((s) => process.stdout.write(s));
+	const stderr = deps.stderr ?? ((s) => process.stderr.write(s));
+	const args = parseLoginArgs(argv);
+
+	if (args["--help"]) {
+		stdout(USAGE);
+		return 0;
+	}
 
 	const origin = args._[0];
 	if (!origin) {
@@ -656,18 +697,14 @@ export async function runLogin(argv, deps = {}) {
 	if (args._.length > 1) {
 		throw new Error(`Expected one URL, got ${args._.length}: ${args._.join(" ")}`);
 	}
+	if (!isHttpUrl(origin)) {
+		throw new Error(
+			`trawl login needs an http: or https: URL, e.g. trawl login https://example.com; got "${origin}"`,
+		);
+	}
 	const explicitProfileDir = args["--profile"] ?? env.TRAWL_PROFILE_DIR;
 	const usedDefaultProfileDir = !explicitProfileDir;
 	const profileDir = explicitProfileDir ?? defaultProfileDir();
-
-	const mkdir = deps.mkdirSync ?? mkdirSync;
-	// 0700 for directories created now, as `cookies import` does: a profile
-	// holds sessions and decides which browser later fetches launch.
-	mkdir(profileDir, { recursive: true, mode: 0o700 });
-
-	const launch = deps.launchPersistentContext ?? defaultLaunchPersistentContext;
-	const waitForUser = deps.waitForUser ?? defaultWaitForUser;
-	const stderr = deps.stderr ?? ((s) => process.stderr.write(s));
 
 	// Login needs a browser that can draw a window: never the headless shell
 	// that fetches prefer (#95).
@@ -679,50 +716,93 @@ export async function runLogin(argv, deps = {}) {
 		{ fromEnv: args["--executable-path"] === undefined && env.TRAWL_EXECUTABLE_PATH !== undefined },
 	);
 
-	const context = await launch(profileDir, { executablePath, headless: false });
-	// So later fetches with this profile launch the same browser (#95).
-	const record =
-		deps.recordProfileBrowser ??
-		(await import("./browser.mjs")).recordProfileBrowser;
-	try {
-		record(profileDir, executablePath);
-		// Fetches ignore a marker that isn't privately owned; say so rather than
-		// leave the version-skew precaution silently off.
-		const ignored = (
-			deps.markerIgnoredReason ?? (await import("./browser.mjs")).markerIgnoredReason
-		)(profileDir);
-		if (ignored !== null && ignored !== undefined) {
-			const fix = ignored === profileDir ? `chmod 700 ${profileDir}` : `chmod 600 ${ignored}`;
-			stderr(
-				`trawl: warning: ${ignored} is writable by group or others (or not yours), so fetches with this profile will ignore the recorded login browser; run: ${fix}\n`,
-			);
+	// A profile holds sessions and decides which browser later fetches launch.
+	if (!(deps.existsSync ?? existsSync)(profileDir)) {
+		// Create each missing ancestor on its own and open it up before its
+		// child: a recursive mkdir applies the umask to every level, and under
+		// e.g. 0177 a parent without the search bit makes the child unreachable.
+		const mkdir = deps.mkdirSync ?? mkdirSync;
+		const chmod = deps.chmodSync ?? chmodSync;
+		const missing = [profileDir];
+		for (
+			let parent = path.dirname(profileDir);
+			!existsSync(parent) && path.dirname(parent) !== parent;
+			parent = path.dirname(parent)
+		) {
+			missing.unshift(parent);
 		}
-	} catch (err) {
-		stderr(`trawl: could not record the login browser in ${profileDir}: ${err.message}\n`);
+		for (const dir of missing) {
+			// A previous mkdir can make a path ending in ".." resolve to an
+			// existing parent. mkdir returns undefined if it created nothing.
+			const created = mkdir(dir, { recursive: true, mode: 0o700 });
+			if (created !== undefined) chmod(created, 0o700);
+		}
 	}
-	// A persistent context opens with one blank tab; use it, so closing the
-	// sign-in tab really empties the window (#96).
-	const page = context.pages?.()[0] ?? (await context.newPage());
-	await page.goto(origin);
 
-	stderr(
-		`A browser window has opened at ${origin} (${executablePath}).\n` +
-			"Sign in, then close the browser window (or press Enter here) to save " +
-			`the session to:\n  ${profileDir}\n` +
-			(usedDefaultProfileDir
-				? "(no --profile/TRAWL_PROFILE_DIR given; defaulted to the above " +
-					"directory, shared across every origin unless you pass " +
-					"--profile/TRAWL_PROFILE_DIR to isolate a session per site)\n"
-				: ""),
-	);
+	const launch =deps.launchPersistentContext ?? defaultLaunchPersistentContext;
+	const waitForUser = deps.waitForUser ?? defaultWaitForUser;
+	const context = await launch(profileDir, { executablePath, headless: false });
+	try {
+		// So later fetches with this profile launch the same browser (#95).
+		const record =
+			deps.recordProfileBrowser ??
+			(await import("./browser.mjs")).recordProfileBrowser;
+		try {
+			record(profileDir, executablePath);
+			// Fetches ignore a marker that isn't privately owned; say so rather than
+			// leave the version-skew precaution silently off.
+			const ignored = (
+				deps.markerIgnoredReason ?? (await import("./browser.mjs")).markerIgnoredReason
+			)(profileDir);
+			if (ignored !== null && ignored !== undefined) {
+				const fix = ignored === profileDir ? `chmod 700 ${profileDir}` : `chmod 600 ${ignored}`;
+				stderr(
+					`trawl: warning: ${ignored} is writable by group or others (or not yours), so fetches with this profile will ignore the recorded login browser; run: ${fix}\n`,
+				);
+			}
+		} catch (err) {
+			stderr(`trawl: could not record the login browser in ${profileDir}: ${err.message}\n`);
+		}
+		// A persistent context opens with one blank tab; use it, so closing the
+		// sign-in tab really empties the window (#96).
+		const page = context.pages?.()[0] ?? (await context.newPage());
+		await page.goto(origin);
 
-	await waitForUser(context);
-	// The user may have already closed the window themselves, in which case
-	// the context is already gone — closing it again is a harmless no-op.
-	await context.close().catch(() => {});
+		stderr(
+			`A browser window has opened at ${origin} (${executablePath}).\n` +
+				"Sign in, then close the browser window (or press Enter here) to save " +
+				`the session to:\n  ${profileDir}\n` +
+				(usedDefaultProfileDir
+					? "(no --profile/TRAWL_PROFILE_DIR given; defaulted to the above " +
+						"directory, shared across every origin unless you pass " +
+						"--profile/TRAWL_PROFILE_DIR to isolate a session per site)\n"
+					: ""),
+		);
+
+		await waitForUser(context);
+	} finally {
+		// The user may have already closed the window themselves, in which case
+		// the context is already gone — closing it again is a harmless no-op.
+		await closeContext(context);
+	}
 
 	stderr(`Session saved to ${profileDir}\n`);
 	return 0;
+}
+
+function isHttpUrl(url) {
+	try {
+		const { protocol } = new URL(url);
+		return protocol === "http:" || protocol === "https:";
+	} catch {
+		return false;
+	}
+}
+
+async function closeContext(context) {
+	try {
+		await context.close();
+	} catch {}
 }
 
 // `trawl cookies <subcommand>`. Only `import` exists today.
