@@ -108,8 +108,8 @@ test("--allow and --domain are validated as for cookies import", async () => {
 });
 
 test("trawl login and trawl cookies import still reject --cookies", async () => {
-	await assert.rejects(runLogin(["https://example.com", "--cookies", "f"]), /^Error: Unknown option: --cookies$/);
-	await assert.rejects(runLogin(["https://example.com", "--include-auth"]), /^Error: Unknown option: --include-auth$/);
+	await assert.rejects(runLogin(["https://example.com", "--cookies", "f"]), /^Error: Unknown option for trawl login: --cookies \(.+trawl cookies import.+\)$/);
+	await assert.rejects(runLogin(["https://example.com", "--include-auth"]), /^Error: Unknown option for trawl login: --include-auth/);
 	await assert.rejects(main(["cookies", "import", "f", "--cookies", "g"]), /Unknown option for trawl cookies import: --cookies/);
 });
 
