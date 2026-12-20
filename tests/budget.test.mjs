@@ -2,10 +2,12 @@
 // render(), the CLI and the MCP server.
 //
 // The policy is driven by an injected clock and a temporary state directory;
+// the interprocess guarantee is checked with real, independent Node processes;
 // the renderer integration uses loopback fetch stubs and counts the requests
 // they receive. Nothing here reads or writes the real ~/.cache.
 
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import {
 	mkdirSync,
 	mkdtempSync,
@@ -40,6 +42,7 @@ import { binLink, runBin } from "./helpers.mjs";
 process.env.TRAWL_STATE_DIR = mkdtempSync(path.join(tmpdir(), "trawl-state-"));
 
 const ORIGIN = "https://example.test";
+const BUDGET_URL = new URL("../src/budget.mjs", import.meta.url).href;
 const T0 = Date.UTC(2026, 10, 3, 12, 0, 0);
 const NO_BROWSER = {
 	executablePath: path.join(tmpdir(), "trawl-no-such-chrome"),
@@ -328,6 +331,199 @@ test("two concurrent callers with one slot left: one win, one refusal", async ()
 	// The winner's slot is on disk, and nothing else slipped in.
 	const attempts = readAttempts(s, ORIGIN);
 	assert.equal(attempts.length, HOURLY_BUDGET);
+});
+
+// --- independent processes sharing one state dir ---
+
+// The test above shares one event loop, so it cannot catch an O_EXCL, rename
+// or stale-eviction race between processes — the case that matters for a
+// budget enforced across separate CLI and MCP invocations. These spawn real
+// children against one state directory, as tests/cooldown.test.mjs and
+// tests/pacing.test.mjs do for their stores.
+
+// What a child reports through its exit code: an admitted attempt, or a
+// refusal naming the hour. Any other exit — another window, an unexpected
+// exception, a signal — is a failed run rather than an outcome, and fails the
+// test with the child's stderr.
+const ADMITTED = 0;
+const REFUSED = 3;
+
+// Children per batch: well past the two slots the reserve case leaves.
+const CHILDREN = 8;
+
+// Each child loads the budget store, reports "up", and waits for a "go" line
+// on stdin, so a batch is released together however long each child took to
+// spawn (several seconds on a loaded machine) and really contends. It then
+// makes one attempt — `reserve`, or `record` for the ignoreBudget path — and
+// reports twice: the outcome through its exit code, and on stdout the pid of
+// a holder it waited on. Only lock polls go through `sleep`, and they run
+// only after the lock was found held, so that pid is a sibling the child
+// collided with; null means it never caught one.
+const CHILD = `
+const { BudgetError, createBudgetStore } = await import(process.env.BUDGET_URL);
+const { readFileSync } = await import("node:fs");
+const origin = process.env.ORIGIN;
+let waitedOn = null;
+const s = createBudgetStore({
+	stateDir: process.env.STATE_DIR,
+	sleep: async (ms) => {
+		if (waitedOn === null) {
+			try {
+				const lock = s.statePathFor(origin).replace(/\\.json$/, ".lock");
+				waitedOn = JSON.parse(readFileSync(lock, "utf8")).pid;
+			} catch {
+				// The holder released in the meantime: not caught.
+			}
+		}
+		await new Promise((resolve) => setTimeout(resolve, ms));
+	},
+});
+process.stdout.write("up\\n");
+await new Promise((resolve) => process.stdin.once("data", resolve));
+process.stdin.pause();
+let outcome = ${ADMITTED};
+try {
+	await (process.env.METHOD === "record" ? s.record(origin) : s.reserve(origin));
+} catch (err) {
+	if (!(err instanceof BudgetError && err.window === "hourly")) throw err;
+	outcome = ${REFUSED};
+}
+process.stdout.write(JSON.stringify({ waitedOn }) + "\\n");
+process.exitCode = outcome;
+`;
+
+// Spawn one child per env, release them all at once, and resolve with each
+// child's report — { pid, code, waitedOn } — in the same order. Every child
+// is killed, and the batch rejected, if it has not finished within
+// `deadlineMs` or as soon as one fails, so a stuck or crashed child fails the
+// test instead of leaving its siblings waiting on stdin and the test file
+// hanging. The deadline only guards against a hang: on a starved machine a
+// child can take over a minute just to start.
+async function runChildren(envs, { deadlineMs = 5 * 60_000 } = {}) {
+	const children = envs.map((env) => {
+		const child = spawn(process.execPath, ["--input-type=module", "-e", CHILD], {
+			env: { ...process.env, BUDGET_URL, ...env },
+		});
+		let out = "";
+		let err = "";
+		let markUp;
+		const up = new Promise((resolve) => {
+			markUp = resolve;
+		});
+		child.stdout.on("data", (d) => {
+			out += d;
+			if (out.includes("up\n")) markUp();
+		});
+		child.stderr.on("data", (d) => {
+			err += d;
+		});
+		const done = new Promise((resolve, reject) => {
+			child.on("error", reject);
+			child.on("close", (code, signal) => {
+				if (code !== ADMITTED && code !== REFUSED) {
+					reject(new Error(`child exited ${code ?? `on ${signal}`}: ${err}`));
+					return;
+				}
+				try {
+					const report = out.slice(out.indexOf("up\n") + 3);
+					resolve({ pid: child.pid, code, ...JSON.parse(report) });
+				} catch {
+					reject(new Error(`child reported ${JSON.stringify(out)}: ${err}`));
+				}
+			});
+		});
+		// A child that dies before reporting "up" must not hang the test.
+		done.catch(() => {});
+		return { child, up: Promise.race([up, done]), done };
+	});
+	let timer;
+	const deadline = new Promise((_, reject) => {
+		timer = setTimeout(
+			() => reject(new Error(`children still running after ${deadlineMs}ms`)),
+			deadlineMs,
+		);
+	});
+	try {
+		await Promise.race([Promise.all(children.map((c) => c.up)), deadline]);
+		for (const { child } of children) child.stdin.end("go\n");
+		return await Promise.race([Promise.all(children.map((c) => c.done)), deadline]);
+	} finally {
+		clearTimeout(timer);
+		for (const { child } of children) {
+			if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+		}
+	}
+}
+
+// Run batches of CHILDREN children against a fresh state directory seeded
+// with `seeded` real-time attempts, every child calling `method` on the
+// origin, and assert `check` on each one — until a batch really raced for the
+// slots.
+//
+// A batch only says something about the lock when a child found the lock held
+// by a child that got in: the loser then read what the winner wrote before
+// deciding, which is the race for the slots. (A winner itself need never
+// wait: the first takes the lock outright, and the next is whoever tries
+// first after it releases, while everyone it beat is asleep between polls.)
+// On a starved machine the children can take turns by luck and never
+// collide, so an unraced batch neither stands as proof nor fails a correct
+// store. The invariants hold however the children were scheduled, so they
+// are asserted on every batch.
+async function contend(method, seeded, check) {
+	const TRIALS = 5;
+	let raced = false;
+	for (let trial = 0; trial < TRIALS && !raced; trial++) {
+		const dir = freshDir();
+		const s = store(dir, { now: Date.now });
+		seed(
+			s,
+			ORIGIN,
+			Array.from({ length: seeded }, (_, i) => 1000 * i),
+			Date.now(),
+		);
+		const env = { STATE_DIR: dir, ORIGIN, METHOD: method };
+		const reports = await runChildren(
+			Array.from({ length: CHILDREN }, () => env),
+		);
+		check(reports, s);
+		const admitted = new Set(
+			reports.filter((r) => r.code === ADMITTED).map((r) => r.pid),
+		);
+		raced = reports.some((r) => admitted.has(r.waitedOn));
+	}
+	assert.ok(raced, `the processes never raced for a slot in ${TRIALS} trials`);
+}
+
+test("concurrent processes with two slots left admit exactly two and refuse the rest", async () => {
+	const SLOTS_LEFT = 2;
+	await contend("reserve", HOURLY_BUDGET - SLOTS_LEFT, (reports, s) => {
+		const count = (code) => reports.filter((r) => r.code === code).length;
+		assert.equal(count(ADMITTED), SLOTS_LEFT, "admissions");
+		assert.equal(count(REFUSED), CHILDREN - SLOTS_LEFT, "refusals");
+		// The refusals recorded nothing: the hour holds exactly its budget.
+		const attempts = readAttempts(s, ORIGIN);
+		assert.equal(attempts.length, HOURLY_BUDGET);
+		assert.ok(
+			attempts.every((a) => a > Date.now() - HOURLY_WINDOW_MS),
+			"an entry left the hour",
+		);
+		// No lock, stale-eviction tombstone or temporary file left behind.
+		assert.deepEqual(readdirSync(s.dir), [path.basename(s.statePathFor(ORIGIN))]);
+	});
+});
+
+test("concurrent processes recording past the cap lose no update", async () => {
+	// Seeded at the hourly cap — past what `reserve` refuses — and far enough
+	// below the day cap that the retention bound prunes nothing, so every
+	// child must get in and every timestamp must survive.
+	await contend("record", HOURLY_BUDGET, (reports, s) => {
+		assert.ok(
+			reports.every((r) => r.code === ADMITTED),
+			`a record() was refused: ${JSON.stringify(reports)}`,
+		);
+		assert.equal(readAttempts(s, ORIGIN).length, HOURLY_BUDGET + CHILDREN);
+		assert.deepEqual(readdirSync(s.dir), [path.basename(s.statePathFor(ORIGIN))]);
+	});
 });
 
 // --- bounded retention ---
