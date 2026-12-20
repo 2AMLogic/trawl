@@ -5,6 +5,17 @@ Maintained by the Loom Guide role; entries are appended automatically.
 
 ## Entries
 
+### 2026-12-19
+
+- **PR #201**: fix: preflight trawl login and always close its browser
+- **PR #203**: fix: read --option=value in cURL cookie and User-Agent parsers
+- **Issue #199** (closed): Preflight trawl login arguments/URL, support --help, and close browser context on navigation failure
+- **Issue #202** (closed): Support --option=value long options in cURL cookie and User-Agent parsers
+
+### 2026-12-17
+
+- **PR #197**: Bump Repo Skills 0.26.11 -> 0.29.20
+
 ### 2026-12-15
 
 - **PR #194**: fix: preflight wait-until, timeout and settle before any request
