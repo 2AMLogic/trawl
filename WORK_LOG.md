@@ -5,6 +5,15 @@ Maintained by the Loom Guide role; entries are appended automatically.
 
 ## Entries
 
+### 2026-12-20
+
+- **PR #210**: test: prove the page-budget lock across processes
+- **PR #208**: test: share the subprocess contract between runBin and runCli
+- **PR #206**: fix: share private profile-dir creation, add trawl mcp --help
+- **Issue #209** (closed): test(budget): cross-process contention test for the page-budget lock, matching cooldown and pacing
+- **Issue #207** (closed): Share the subprocess result and timeout contract between test helpers
+- **Issue #204** (closed): Unify 0700 profile-ancestor creation across login and cookies import, and support trawl mcp --help
+
 ### 2026-12-19
 
 - **PR #201**: fix: preflight trawl login and always close its browser
