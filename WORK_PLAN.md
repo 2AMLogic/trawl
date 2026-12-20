@@ -4,7 +4,7 @@ Roadmap generated from current GitHub label state by the Loom Guide role.
 The region between the markers is machine-generated and overwritten wholesale.
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-19T21:13:34Z (snapshot; compare against live labels)_
+_Generated: 2026-12-20T06:44:45Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -39,7 +39,7 @@ _None._
 
 Issues currently being built (`loom:building`).
 
-- **#199**: Preflight trawl login arguments/URL, support --help, and close browser context on navigation failure
+- **#204**: Unify 0700 profile-ancestor creation across login and cookies import, and support trawl mcp --help
 
 ## PRs Awaiting Review
 
@@ -57,7 +57,7 @@ _None._
 
 Issues carrying `loom:curated`.
 
-- **#199**: Preflight trawl login arguments/URL, support --help, and close browser context on navigation failure *(curated)*
+- **#204**: Unify 0700 profile-ancestor creation across login and cookies import, and support trawl mcp --help *(curated)*
 
 ## Proposed (Architect / Hermit)
 
