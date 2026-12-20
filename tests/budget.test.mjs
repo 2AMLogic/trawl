@@ -2,10 +2,12 @@
 // render(), the CLI and the MCP server.
 //
 // The policy is driven by an injected clock and a temporary state directory;
+// the interprocess guarantee is checked with real, independent Node processes;
 // the renderer integration uses loopback fetch stubs and counts the requests
 // they receive. Nothing here reads or writes the real ~/.cache.
 
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import {
 	mkdirSync,
 	mkdtempSync,
@@ -17,6 +19,7 @@ import {
 } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import path from "node:path";
+import { createInterface } from "node:readline";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "../src/cli.mjs";
@@ -32,7 +35,7 @@ import {
 } from "../src/budget.mjs";
 import { BudgetError as RenderedBudgetError, render } from "../src/render.mjs";
 import { callTool } from "../src/mcp.mjs";
-import { originDigest } from "../src/state.mjs";
+import { originDigest, stateFilesFor } from "../src/state.mjs";
 import { binLink, runBin } from "./helpers.mjs";
 
 // render() defaults to $TRAWL_STATE_DIR; never let it fall through to the
@@ -40,6 +43,7 @@ import { binLink, runBin } from "./helpers.mjs";
 process.env.TRAWL_STATE_DIR = mkdtempSync(path.join(tmpdir(), "trawl-state-"));
 
 const ORIGIN = "https://example.test";
+const BUDGET_URL = new URL("../src/budget.mjs", import.meta.url).href;
 const T0 = Date.UTC(2026, 10, 3, 12, 0, 0);
 const NO_BROWSER = {
 	executablePath: path.join(tmpdir(), "trawl-no-such-chrome"),
@@ -328,6 +332,182 @@ test("two concurrent callers with one slot left: one win, one refusal", async ()
 	// The winner's slot is on disk, and nothing else slipped in.
 	const attempts = readAttempts(s, ORIGIN);
 	assert.equal(attempts.length, HOURLY_BUDGET);
+});
+
+// --- independent processes sharing one state dir ---
+
+// The test above shares one event loop, so it cannot catch an O_EXCL, rename
+// or stale-eviction race between processes — the case that matters for a
+// budget enforced across separate CLI and MCP invocations. These spawn real
+// children against one state directory, as tests/cooldown.test.mjs and
+// tests/pacing.test.mjs do for their stores.
+
+// What a child reports through its exit code: an admitted attempt, or a
+// refusal naming the hour. Any other exit — another window, an unexpected
+// exception, a signal — is a failed run rather than an outcome, and fails the
+// test with the child's stderr.
+const ADMITTED = 0;
+const REFUSED = 3;
+
+// Children per batch: well past the two slots the reserve case leaves.
+const CHILDREN = 8;
+
+// The first child starts its budget operation alone. Once the lock has a
+// published owner, the clock read inside the budget transaction stops it on
+// stdin. The other children stop at the same gate before their operations.
+// The parent releases the waiters together, then releases the holder when
+// a waiter's first lock poll proves the two operations overlap.
+const CHILD = `
+const { BudgetError, createBudgetStore } = await import(process.env.BUDGET_URL);
+const { readFileSync, statSync, writeSync } = await import("node:fs");
+const holder = process.env.ROLE === "holder";
+function waitForRelease() {
+	writeSync(1, "ready\\n");
+	readFileSync(0); // The parent closes stdin to release this child.
+}
+let held = false;
+let polled = false;
+const s = createBudgetStore({
+	stateDir: process.env.STATE_DIR,
+	// The test can deliberately hold the lock while a slow sibling starts.
+	staleLockMs: Number(process.env.DEADLINE_MS),
+	lockTimeoutMs: Number(process.env.DEADLINE_MS),
+	now: () => {
+		if (holder && !held && statSync(process.env.LOCK_PATH, { throwIfNoEntry: false })?.size) {
+			held = true;
+			waitForRelease();
+		}
+		return Date.now();
+	},
+	sleep: async (ms) => {
+		if (!polled) {
+			polled = true;
+			writeSync(1, "poll\\n");
+		}
+		await new Promise((resolve) => setTimeout(resolve, ms));
+	},
+});
+if (!holder) waitForRelease();
+let outcome = ${ADMITTED};
+try {
+	await s[process.env.METHOD](process.env.ORIGIN);
+} catch (err) {
+	if (!(err instanceof BudgetError && err.window === "hourly")) throw err;
+	outcome = ${REFUSED};
+}
+if (holder && !held) throw new Error("budget operation completed without holding the lock");
+process.exitCode = outcome;
+`;
+
+async function runChildren(env) {
+	const deadlineMs = 5 * 60_000;
+	const firstPoll = Promise.withResolvers();
+	const children = Array.from({ length: CHILDREN }, (_, i) => {
+		const role = i === 0 ? "holder" : "waiter";
+		const child = spawn(process.execPath, ["--input-type=module", "-e", CHILD], {
+			env: {
+				...process.env,
+				...env,
+				BUDGET_URL,
+				ROLE: role,
+				DEADLINE_MS: String(deadlineMs),
+			},
+		});
+		const ready = Promise.withResolvers();
+		createInterface({ input: child.stdout }).on("line", (line) => {
+			if (line === "ready") ready.resolve();
+			if (line === "poll" && role === "waiter") firstPoll.resolve(true);
+		});
+		let err = "";
+		child.stderr.on("data", (d) => {
+			err += d;
+		});
+		const done = new Promise((resolve, reject) => {
+			child.on("error", reject);
+			child.on("close", (code, signal) => {
+				if (code !== ADMITTED && code !== REFUSED) {
+					reject(new Error(`${role} exited ${code ?? `on ${signal}`}: ${err}`));
+				} else {
+					resolve(code);
+				}
+			});
+		});
+		return { child, ready: ready.promise, done };
+	});
+	const [holder, ...waiters] = children;
+	async function releaseChildren() {
+		await Promise.all(children.map((c) => c.ready));
+		for (const { child } of waiters) child.stdin.end();
+		const polled = await Promise.race([
+			firstPoll.promise,
+			Promise.all(waiters.map((c) => c.done)).then(() => false),
+		]);
+		assert.ok(polled, "waiters finished without polling the held lock");
+		holder.child.stdin.end();
+	}
+	let timer;
+	const deadline = new Promise((_, reject) => {
+		timer = setTimeout(
+			() => reject(new Error(`children still running after ${deadlineMs}ms`)),
+			deadlineMs,
+		);
+	});
+	try {
+		const done = Promise.all(children.map((c) => c.done));
+		const batch = Promise.all([done, releaseChildren()]);
+		const [codes] = await Promise.race([batch, deadline]);
+		return codes;
+	} finally {
+		clearTimeout(timer);
+		for (const { child } of children) {
+			if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+		}
+	}
+}
+
+async function contend(method, seeded) {
+	const dir = freshDir();
+	const s = store(dir, { now: Date.now });
+	seed(s, ORIGIN, Array.from({ length: seeded }, (_, i) => 1000 * i), Date.now());
+	const { lockPath } = stateFilesFor(s.dir, ORIGIN);
+	const codes = await runChildren({
+		STATE_DIR: dir,
+		ORIGIN,
+		METHOD: method,
+		LOCK_PATH: lockPath,
+	});
+	assert.equal(codes[0], ADMITTED, "the lock holder was admitted");
+	return { codes, s };
+}
+
+test("concurrent processes with two slots left admit exactly two and refuse the rest", async () => {
+	const SLOTS_LEFT = 2;
+	const { codes, s } = await contend("reserve", HOURLY_BUDGET - SLOTS_LEFT);
+	const count = (code) => codes.filter((value) => value === code).length;
+	assert.equal(count(ADMITTED), SLOTS_LEFT, "admissions");
+	assert.equal(count(REFUSED), CHILDREN - SLOTS_LEFT, "refusals");
+	// The refusals recorded nothing: the hour holds exactly its budget.
+	const attempts = readAttempts(s, ORIGIN);
+	assert.equal(attempts.length, HOURLY_BUDGET);
+	assert.ok(
+		attempts.every((a) => a > Date.now() - HOURLY_WINDOW_MS),
+		"an entry left the hour",
+	);
+	// No lock, stale-eviction tombstone or temporary file left behind.
+	assert.deepEqual(readdirSync(s.dir), [path.basename(s.statePathFor(ORIGIN))]);
+});
+
+test("concurrent processes recording past the cap lose no update", async () => {
+	// Seeded at the hourly cap — past what `reserve` refuses — and far enough
+	// below the day cap that the retention bound prunes nothing, so every
+	// child must get in and every timestamp must survive.
+	const { codes, s } = await contend("record", HOURLY_BUDGET);
+	assert.ok(
+		codes.every((code) => code === ADMITTED),
+		`a record() was refused: ${JSON.stringify(codes)}`,
+	);
+	assert.equal(readAttempts(s, ORIGIN).length, HOURLY_BUDGET + CHILDREN);
+	assert.deepEqual(readdirSync(s.dir), [path.basename(s.statePathFor(ORIGIN))]);
 });
 
 // --- bounded retention ---
