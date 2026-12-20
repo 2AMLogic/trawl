@@ -386,8 +386,17 @@ export async function main(argv, deps = {}) {
 	// exactly as it was; a URL can never be the bare string "mcp"/"login"
 	// because every URL trawl accepts carries a scheme.
 	if (argv[0] === "mcp") {
+		const args = argv.slice(1);
+		// Help is a CLI action, answered here as the other subcommands answer
+		// theirs, before the server and its stdio transport are even loaded.
+		// Only the bare alias counts: anything given alongside it is still an
+		// unexpected argument.
+		if (args.length === 1 && (args[0] === "--help" || args[0] === "-h")) {
+			process.stdout.write(USAGE);
+			return 0;
+		}
 		const { runMcpServer } = await import("./mcp.mjs");
-		return await runMcpServer(argv.slice(1));
+		return await runMcpServer(args);
 	}
 	if (argv[0] === "login") {
 		return await runLogin(argv.slice(1));
@@ -403,9 +412,12 @@ export async function main(argv, deps = {}) {
 		return args["--help"] ? 0 : 1;
 	}
 	if (args["--version"]) {
-		const { default: pkg } = await import("../package.json", {
-			with: { type: "json" },
-		});
+		// Read rather than `import ... with { type: "json" }`: on Node 20/22
+		// the import attribute prints an ExperimentalWarning, and --version
+		// should print the version and nothing else.
+		const pkg = JSON.parse(
+			readFileSync(new URL("../package.json", import.meta.url), "utf8"),
+		);
 		process.stdout.write(`${pkg.version}\n`);
 		return 0;
 	}
@@ -669,6 +681,37 @@ export function parseLoginArgs(argv) {
 	return out;
 }
 
+// Make sure `profileDir` exists, and is private: it holds a signed-in
+// session. Each missing ancestor is created on its own, top-down, and made
+// 0700 before the level below it is: a recursive mkdir applies the umask to
+// every level, and under e.g. 0177 a parent left without the search bit
+// cannot be entered to create the next one. 0700 is set outright on every
+// directory created here, whatever the umask; an ancestor that already exists
+// keeps the mode its owner gave it. One helper for `trawl login` and `trawl
+// cookies import`, which both open a profile; `deps` carries their filesystem
+// seams.
+function ensureProfileDir(profileDir, deps) {
+	const exists = deps.existsSync ?? existsSync;
+	const mkdir = deps.mkdirSync ?? mkdirSync;
+	const chmod = deps.chmodSync ?? chmodSync;
+	if (exists(profileDir)) return;
+
+	const missing = [profileDir];
+	for (
+		let parent = path.dirname(profileDir);
+		!exists(parent) && path.dirname(parent) !== parent;
+		parent = path.dirname(parent)
+	) {
+		missing.unshift(parent);
+	}
+	for (const dir of missing) {
+		// A previous mkdir can make a path ending in ".." resolve to an
+		// existing parent. mkdir returns undefined if it created nothing.
+		const created = mkdir(dir, { recursive: true, mode: 0o700 });
+		if (created !== undefined) chmod(created, 0o700);
+	}
+}
+
 // `trawl login <origin>` — open a *headed* browser against a persistent
 // profile directory, let a human sign in, and close. Because the profile is
 // persistent, nothing extra needs to be saved on close: the same directory
@@ -717,27 +760,7 @@ export async function runLogin(argv, deps = {}) {
 	);
 
 	// A profile holds sessions and decides which browser later fetches launch.
-	if (!(deps.existsSync ?? existsSync)(profileDir)) {
-		// Create each missing ancestor on its own and open it up before its
-		// child: a recursive mkdir applies the umask to every level, and under
-		// e.g. 0177 a parent without the search bit makes the child unreachable.
-		const mkdir = deps.mkdirSync ?? mkdirSync;
-		const chmod = deps.chmodSync ?? chmodSync;
-		const missing = [profileDir];
-		for (
-			let parent = path.dirname(profileDir);
-			!existsSync(parent) && path.dirname(parent) !== parent;
-			parent = path.dirname(parent)
-		) {
-			missing.unshift(parent);
-		}
-		for (const dir of missing) {
-			// A previous mkdir can make a path ending in ".." resolve to an
-			// existing parent. mkdir returns undefined if it created nothing.
-			const created = mkdir(dir, { recursive: true, mode: 0o700 });
-			if (created !== undefined) chmod(created, 0o700);
-		}
-	}
+	ensureProfileDir(profileDir, deps);
 
 	const launch =deps.launchPersistentContext ?? defaultLaunchPersistentContext;
 	const waitForUser = deps.waitForUser ?? defaultWaitForUser;
@@ -1015,14 +1038,7 @@ export async function runCookiesImport(argv, deps = {}) {
 		(await import("./browser.mjs")).resolveExecutablePath;
 	const executablePath = resolveExe(args["--executable-path"], { profileDir });
 
-	// 0700 only on a directory trawl creates now; an existing one's mode is
-	// the operator's choice and is left alone.
-	const exists = deps.existsSync ?? existsSync;
-	if (!exists(profileDir)) {
-		(deps.mkdirSync ?? mkdirSync)(profileDir, { recursive: true, mode: 0o700 });
-		// mkdir's mode is filtered by the umask; set it outright.
-		(deps.chmodSync ?? chmodSync)(profileDir, 0o700);
-	}
+	ensureProfileDir(profileDir, deps);
 
 	// Chromium never writes session cookies to the profile's store, so a
 	// session cookie imported as-is is gone by the next run. Every cookie a

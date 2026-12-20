@@ -330,3 +330,47 @@ export async function serve(routes, { stateDir } = {}) {
 		close,
 	};
 }
+
+// --- a fake filesystem for the profile directory ----------------------------
+
+/**
+ * The filesystem seam `trawl login` and `trawl cookies import` create a
+ * profile directory through, over a tree in which every ancestor of
+ * `profileDir` exists except those named in `missing`. Nothing at or below
+ * `profileDir` exists yet.
+ *
+ * Every call is recorded in order: `exists` holds each path checked, `mkdir`
+ * each call as `[dir, options]` and `chmod` each as `[dir, mode]`. mkdir
+ * answers the way a recursive `mkdirSync` does — the path it created, or
+ * `undefined` when the directory was already there — because a command reads
+ * that return value to chmod only what it created, and a double that ignored
+ * it could not tell the two apart. Spread `deps` into the command's `deps`.
+ */
+export function fakeProfileFs(profileDir, { missing = [] } = {}) {
+	const onDisk = new Set();
+	for (let dir = path.dirname(profileDir); ; dir = path.dirname(dir)) {
+		if (!missing.includes(dir)) onDisk.add(dir);
+		if (path.dirname(dir) === dir) break;
+	}
+	const exists = [];
+	const mkdir = [];
+	const chmod = [];
+	return {
+		exists,
+		mkdir,
+		chmod,
+		deps: {
+			existsSync: (dir) => {
+				exists.push(dir);
+				return onDisk.has(dir);
+			},
+			mkdirSync: (dir, options) => {
+				mkdir.push([dir, options]);
+				if (onDisk.has(dir)) return undefined;
+				onDisk.add(dir);
+				return dir;
+			},
+			chmodSync: (dir, mode) => chmod.push([dir, mode]),
+		},
+	};
+}

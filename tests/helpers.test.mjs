@@ -4,10 +4,34 @@
 // hang burn the 60s cap and still pass. `runBin` gained the contract in PR
 // #129; `runCli` has the same one, exercised by spawning `node <entry>` with
 // `entry` injected as `-e` (so the script text moves into `args`).
+//
+// And for `fakeProfileFs`, whose mkdir has to answer the way a recursive one
+// does: `trawl login` and `trawl cookies import` chmod whatever that return
+// value names, so a double that named a directory it never made would let an
+// unconditional chmod pass as correct.
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { runBin, runCli } from "./helpers.mjs";
+import { fakeProfileFs, runBin, runCli } from "./helpers.mjs";
+
+test("fakeProfileFs: an ancestor is missing only when named, and mkdir reports only what it creates", () => {
+	const profile = "/tmp/here/gone/deeper/profile";
+	const fs = fakeProfileFs(profile, { missing: ["/tmp/here/gone", "/tmp/here/gone/deeper"] });
+	assert.equal(fs.deps.existsSync(profile), false);
+	assert.equal(fs.deps.existsSync("/tmp/here/gone"), false);
+	assert.equal(fs.deps.existsSync("/tmp/here"), true);
+	// Created: the path comes back, and exists from here on.
+	const options = { recursive: true, mode: 0o700 };
+	assert.equal(fs.deps.mkdirSync("/tmp/here/gone", options), "/tmp/here/gone");
+	assert.equal(fs.deps.existsSync("/tmp/here/gone"), true);
+	// Already there: nothing was created, which a recursive mkdir reports as undefined.
+	assert.equal(fs.deps.mkdirSync("/tmp/here/gone", options), undefined);
+	assert.deepEqual(fs.exists, [profile, "/tmp/here/gone", "/tmp/here", "/tmp/here/gone"]);
+	assert.deepEqual(fs.mkdir, [
+		["/tmp/here/gone", options],
+		["/tmp/here/gone", options],
+	]);
+});
 
 test("a child killed by the timeout reports code 124 and its signal", async () => {
 	const r = await runBin(

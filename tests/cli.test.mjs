@@ -5,6 +5,7 @@ import {
 	existsSync,
 	mkdirSync,
 	readdirSync,
+	readFileSync,
 	rmSync,
 	statSync,
 } from "node:fs";
@@ -27,12 +28,15 @@ import {
 	binLink,
 	browserOpts as opts,
 	CLI_PATH,
+	fakeProfileFs,
 	fixtureUrl as sharedFixtureUrl,
 	runBin,
 	runCli as runCliEntry,
 	serve,
 	tempDir,
 } from "./helpers.mjs";
+
+const PKG = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 
 // Spawned CLIs inherit this, so cross-run pacing state (src/pacing.mjs) never
 // lands in the real ~/.cache/trawl.
@@ -239,6 +243,8 @@ test("login with no --profile/TRAWL_PROFILE_DIR defaults to defaultProfileDir()"
 });
 
 function fakeLoginDeps({ profileDir, exists = false } = {}) {
+	// Without an explicit --profile, the profile is $TRAWL_PROFILE_DIR.
+	const dir = profileDir ?? "/tmp/env-profile";
 	const mkdirCalls = [];
 	const chmodCalls = [];
 	const resolverCalls = [];
@@ -260,7 +266,8 @@ function fakeLoginDeps({ profileDir, exists = false } = {}) {
 		deps: {
 			env: profileDir ? {} : { TRAWL_PROFILE_DIR: "/tmp/env-profile" },
 			stdout: (s) => stdoutLines.push(s),
-			existsSync: () => exists,
+			// Only the profile directory is missing; every ancestor of it exists.
+			existsSync: (p) => exists || p !== dir,
 			mkdirSync: (dir, options) => {
 				mkdirCalls.push([dir, options]);
 				return dir;
@@ -399,6 +406,21 @@ test("a symlinked CLI reports the same version as the real path", async () => {
 		const { stdout, code } = await runCli(link, ["--version"]);
 		assert.equal(code, 0);
 		assert.match(stdout.trim(), /^\d+\.\d+\.\d+$/);
+	} finally {
+		cleanup();
+	}
+});
+
+test("through the bin: --version prints the package version and nothing else", async () => {
+	// `runBin` executes the link itself — shebang and exec bit, as a PATH
+	// lookup does — rather than `node <link>`. The version is the whole of
+	// stdout, with nothing on stderr from the way package.json is read.
+	const { link, cleanup } = binLink();
+	try {
+		const { code, stdout, stderr } = await runBin(link, ["--version"]);
+		assert.equal(code, 0, stderr);
+		assert.equal(stdout, `${PKG.version}\n`);
+		assert.equal(stderr, "");
 	} finally {
 		cleanup();
 	}
@@ -1134,6 +1156,73 @@ test("a new profile under a missing parent is created, each new level 0700, unde
 	} finally {
 		process.umask(umask);
 		for (const p of [profile, parent]) if (existsSync(p)) chmodSync(p, 0o700);
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+// #204: one helper creates the profile directory for `trawl login` and for
+// `trawl cookies import` (tests/cookies-import.test.mjs). It consults the
+// injected existsSync at every level, the leaf and each ancestor, creates
+// what is missing top-down, and chmods 0700 only what it created.
+
+test("login checks each ancestor through deps.existsSync, and creates the missing ones top-down, each 0700", async () => {
+	const profile = "/tmp/here/gone/deeper/profile";
+	const fs = fakeProfileFs(profile, { missing: ["/tmp/here/gone", "/tmp/here/gone/deeper"] });
+	const { deps } = fakeLoginDeps({ profileDir: profile });
+	Object.assign(deps, fs.deps);
+
+	assert.equal(await runLogin(["https://example.com", "--profile", profile], deps), 0);
+
+	// The profile directory, then each ancestor up to the first that exists.
+	assert.deepEqual(fs.exists, [profile, "/tmp/here/gone/deeper", "/tmp/here/gone", "/tmp/here"]);
+	const created = ["/tmp/here/gone", "/tmp/here/gone/deeper", profile];
+	assert.deepEqual(
+		fs.mkdir,
+		created.map((dir) => [dir, { recursive: true, mode: 0o700 }]),
+	);
+	assert.deepEqual(fs.chmod, created.map((dir) => [dir, 0o700]));
+});
+
+test("login chmods nothing that mkdir did not create", async () => {
+	const profile = "/tmp/here/profile";
+	const fs = fakeProfileFs(profile);
+	const { deps } = fakeLoginDeps({ profileDir: profile });
+	// The directory appears between the exists check and mkdir, as another
+	// trawl starting at the same moment would make it: mkdir creates nothing.
+	Object.assign(deps, fs.deps, {
+		mkdirSync: (dir, options) => {
+			fs.mkdir.push([dir, options]);
+			return undefined;
+		},
+	});
+
+	assert.equal(await runLogin(["https://example.com", "--profile", profile], deps), 0);
+	assert.deepEqual(fs.mkdir, [[profile, { recursive: true, mode: 0o700 }]]);
+	assert.deepEqual(fs.chmod, []);
+});
+
+test("under a restrictive umask, login makes only the levels it creates 0700; an existing parent keeps its mode", async () => {
+	const dir = tempDir("trawl-login-tree-");
+	const base = join(dir, "base");
+	const profile = join(base, "one", "two", "profile");
+	const made = [join(base, "one"), join(base, "one", "two"), profile];
+	const { deps } = fakeLoginDeps({ profileDir: profile });
+	const umask = process.umask(0o177);
+	try {
+		mkdirSync(base, { mode: 0o750 });
+		chmodSync(base, 0o750);
+		const code = await runLogin(["https://example.com", "--profile", profile], {
+			...deps,
+			existsSync,
+			mkdirSync,
+			chmodSync,
+		});
+		assert.equal(code, 0);
+		assert.equal(statSync(base).mode & 0o777, 0o750);
+		for (const p of made) assert.equal(statSync(p).mode & 0o777, 0o700, p);
+	} finally {
+		process.umask(umask);
+		for (const p of made) if (existsSync(p)) chmodSync(p, 0o700);
 		rmSync(dir, { recursive: true, force: true });
 	}
 });

@@ -3,7 +3,7 @@
 // Chromium. The last one imports for real and fetches through --profile.
 
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, rmSync, statSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, rmSync, statSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -22,6 +22,7 @@ import {
 	binLink,
 	browserOpts,
 	errorText,
+	fakeProfileFs,
 	listen,
 	netscape,
 	runBin,
@@ -94,7 +95,13 @@ function fakeDeps({ profileDir, env = {}, addCookies, existing = false } = {}) {
 		stderr: (s) => out.stderr.push(s),
 		resolveExecutablePath: () => "/fake/chrome",
 		existsSync: (p) => existing || p !== profileDir,
-		mkdirSync: (...a) => calls.mkdir.push(a),
+		// Only the profile directory is ever missing, so a mkdir is always one
+		// that creates it, and answers as a recursive mkdirSync then does:
+		// the path.
+		mkdirSync: (dir, options) => {
+			calls.mkdir.push([dir, options]);
+			return dir;
+		},
 		chmodSync: (...a) => calls.chmod.push(a),
 		launchPersistentContext: async (dir, options) => {
 			calls.launch.push([dir, options]);
@@ -300,20 +307,79 @@ test("--profile falls back to $TRAWL_PROFILE_DIR; missing both is an error", asy
 	}
 });
 
-test("creates the profile dir 0700; leaves an existing dir's mode alone", async () => {
+test("creates the profile dir and every missing ancestor 0700 whatever the umask; existing directories keep their modes", async () => {
 	const dir = tempDir();
 	const file = writeSource(dir, "cookies.txt", TXT);
 	const launch = async () => ({ addCookies: async () => {}, close: async () => {} });
 	const quiet = { env: {}, stdout: () => {}, stderr: () => {}, resolveExecutablePath: () => "/x", launchPersistentContext: launch };
+	// An existing parent with a mode of its own, then two missing levels.
+	const base = join(dir, "base");
+	const nested = join(base, "nested");
+	const fresh = join(nested, "profile");
+	const umask = process.umask(0o177);
 	try {
-		const fresh = join(dir, "nested", "profile");
+		mkdirSync(base, { mode: 0o750 });
+		chmodSync(base, 0o750);
 		await runCookiesImport([file, "--profile", fresh], quiet);
+		assert.equal(statSync(nested).mode & 0o777, 0o700);
 		assert.equal(statSync(fresh).mode & 0o777, 0o700);
+		assert.equal(statSync(base).mode & 0o777, 0o750);
 
 		const existing = join(dir, "existing");
 		mkdirSync(existing, { mode: 0o755 });
+		chmodSync(existing, 0o755);
 		await runCookiesImport([file, "--profile", existing], quiet);
-		assert.equal(statSync(existing).mode & 0o777, 0o755 & ~process.umask());
+		assert.equal(statSync(existing).mode & 0o777, 0o755);
+	} finally {
+		process.umask(umask);
+		for (const p of [fresh, nested]) if (existsSync(p)) chmodSync(p, 0o700);
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+// #204: the profile directory is created by the same helper `trawl login`
+// uses (tests/cli.test.mjs).
+
+test("cookies import checks each ancestor through deps.existsSync, and creates the missing ones top-down, each 0700", async () => {
+	const dir = tempDir();
+	const file = writeSource(dir, "cookies.txt", TXT);
+	const profile = "/tmp/here/gone/deeper/profile";
+	const fs = fakeProfileFs(profile, { missing: ["/tmp/here/gone", "/tmp/here/gone/deeper"] });
+	const { deps } = fakeDeps({ profileDir: profile });
+	Object.assign(deps, fs.deps);
+	try {
+		assert.equal(await runCookiesImport([file, "--profile", profile], deps), 0);
+		// The profile directory, then each ancestor up to the first that exists.
+		assert.deepEqual(fs.exists, [profile, "/tmp/here/gone/deeper", "/tmp/here/gone", "/tmp/here"]);
+		const created = ["/tmp/here/gone", "/tmp/here/gone/deeper", profile];
+		assert.deepEqual(
+			fs.mkdir,
+			created.map((d) => [d, { recursive: true, mode: 0o700 }]),
+		);
+		assert.deepEqual(fs.chmod, created.map((d) => [d, 0o700]));
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("cookies import chmods nothing that mkdir did not create", async () => {
+	const dir = tempDir();
+	const file = writeSource(dir, "cookies.txt", TXT);
+	const profile = "/tmp/here/profile";
+	const fs = fakeProfileFs(profile);
+	const { deps } = fakeDeps({ profileDir: profile });
+	// The directory appears between the exists check and mkdir, as another
+	// trawl starting at the same moment would make it: mkdir creates nothing.
+	Object.assign(deps, fs.deps, {
+		mkdirSync: (made, options) => {
+			fs.mkdir.push([made, options]);
+			return undefined;
+		},
+	});
+	try {
+		assert.equal(await runCookiesImport([file, "--profile", profile], deps), 0);
+		assert.deepEqual(fs.mkdir, [[profile, { recursive: true, mode: 0o700 }]]);
+		assert.deepEqual(fs.chmod, []);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}

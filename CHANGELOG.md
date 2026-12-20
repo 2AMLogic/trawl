@@ -107,6 +107,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   URL that follows it alone. Short options (`-b`, `-H`, `-A`, bundled as
   before) and the separate-word form are unchanged.
 
+- **`trawl mcp --help` and `-h` print the usage and exit 0, `trawl cookies
+  import` creates a missing profile path as `trawl login` does, and `trawl
+  --version` reads `package.json` without a JSON import (#204).** `trawl mcp
+  --help` and `-h` were refused as unexpected arguments (`mcp takes no
+  arguments, got: --help`, exit 1) while every other subcommand printed the
+  usage. They now print the same text as `trawl --help` and exit 0 before the
+  server or its stdio transport starts; any other argument is still refused
+  with exit 1, including anything given alongside the help flag (`trawl mcp
+  --help extra`). `trawl cookies import` created a missing `--profile` with
+  one recursive `mkdir` and set `0700` on the last directory only, so the
+  parents it created got the process `umask` applied. Under a restrictive one
+  such as `0177` a nested profile path failed outright (`EACCES`), because a
+  parent created without the search bit cannot be entered to create the next
+  level. Import now creates each missing level in turn, `0700` whatever the
+  `umask`, exactly as `trawl login` does, and like it leaves the permissions
+  of directories that already existed alone. `trawl --version` reads
+  `package.json` with `readFileSync`, the way `trawl mcp` already does, instead
+  of `import … with { type: "json" }`, which Node releases that still treat the
+  JSON import as experimental announce with an `ExperimentalWarning` on
+  stderr; the version is now the only output on any Node.
+
 ## [0.5.0] - 2026-11-19
 
 trawl now limits load by rate and volume instead of by `robots.txt`: reads

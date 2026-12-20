@@ -20,7 +20,7 @@ import {
 	truncate,
 } from "../src/mcp.mjs";
 import { DEFAULT_MAX_SCROLLS, WAIT_UNTIL as RENDER_WAIT_UNTIL } from "../src/render.mjs";
-import { browserOpts as opts, fixtureUrl as sharedFixtureUrl } from "./helpers.mjs";
+import { binLink, browserOpts as opts, fixtureUrl as sharedFixtureUrl, runBin } from "./helpers.mjs";
 
 // A render stub that records what it was handed and replays a canned result.
 function stubRender(body = "ok") {
@@ -637,17 +637,40 @@ test("`trawl mcp` stays up until stdin closes, then exits 0", async () => {
 	assert.doesNotMatch(stderr, /trawl:|Error/);
 });
 
-test("`trawl mcp` rejects trailing arguments instead of silently serving", async () => {
-	const child = spawn(process.execPath, [CLI, "mcp", "-f", "links"], {
-		stdio: ["pipe", "pipe", "pipe"],
-	});
-	let stderr = "";
-	child.stderr.on("data", (c) => {
-		stderr += c;
-	});
-	const code = await new Promise((resolve) => child.once("exit", resolve));
-	assert.equal(code, 1);
-	assert.match(stderr, /mcp takes no arguments/);
+test("`trawl mcp --help` and `-h` print the usage and exit 0 without starting the server", async () => {
+	// Help is a CLI action, answered before the server or its stdio transport
+	// is loaded: the same text `trawl --help` prints, and nothing on stderr.
+	// Through the bin symlink, the way a PATH install runs it. A server that
+	// did start would stay up until runBin's timeout ended the run.
+	const { link, cleanup } = binLink("trawl-mcp-");
+	try {
+		const plain = await runBin(link, ["--help"]);
+		assert.equal(plain.code, 0, plain.stderr);
+		for (const alias of ["--help", "-h"]) {
+			const { code, stdout, stderr } = await runBin(link, ["mcp", alias]);
+			assert.equal(code, 0, `trawl mcp ${alias}: ${stderr}`);
+			assert.equal(stdout, plain.stdout, `trawl mcp ${alias}`);
+			assert.equal(stderr, "", `trawl mcp ${alias}`);
+		}
+	} finally {
+		cleanup();
+	}
+});
+
+test("`trawl mcp` still rejects any other arguments instead of silently serving", async () => {
+	// Only the bare alias is help: anything alongside it is refused the same
+	// way as any other argument, and nothing reaches stdout.
+	const { link, cleanup } = binLink("trawl-mcp-");
+	try {
+		for (const args of [["-f", "links"], ["--help", "extra"], ["extra", "-h"], ["--help", "--help"]]) {
+			const { code, stdout, stderr } = await runBin(link, ["mcp", ...args], {}, { timeout: 15000 });
+			assert.equal(code, 1, `trawl mcp ${args.join(" ")}: ${stderr}`);
+			assert.equal(stdout, "", `trawl mcp ${args.join(" ")} wrote to stdout`);
+			assert.match(stderr, /mcp takes no arguments/);
+		}
+	} finally {
+		cleanup();
+	}
 });
 
 // --- against a real browser -------------------------------------------------
