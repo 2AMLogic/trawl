@@ -5,6 +5,11 @@ Maintained by the Loom Guide role; entries are appended automatically.
 
 ## Entries
 
+### 2026-12-21
+
+- **PR #213**: docs: refresh the roadmap to 2026-12-21
+- **PR #212**: chore(deps): Bump playwright-core from 1.65.1 to 1.65.2
+
 ### 2026-12-20
 
 - **PR #210**: test: prove the page-budget lock across processes
