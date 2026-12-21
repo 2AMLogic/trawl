@@ -2,12 +2,13 @@
 
 `trawl` is "curl for the JavaScript web": it renders a client-side page in
 headless Chromium and prints what a human would see, from the command line, as
-a library and as a read-only MCP server (README). It is the local, no-account
-option, and it behaves politely by default: a single user-directed page read
-is never gated, and abuse is limited by rate and volume (per-origin pacing, a
-shared page budget, cooldowns on blocks) with no crawl mode (`CLAUDE.md`,
-#140). No deliverable larger than the 0.5.0 release is recorded; what remains
-is releasing what has merged since and the documented caveats under Later.
+a library and as a read-only MCP server (README). It runs locally without an
+account, and each fetch takes one URL. By default, trawl treats a
+`robots.txt` `Disallow` rule as advisory and paces reads per origin. An
+active cooldown or an exhausted shared page budget can refuse even a single
+read before the first request (`CLAUDE.md`, #140). No deliverable larger
+than the 0.5.0 release is recorded. The next release covers what has
+merged since then. The remaining caveats are listed under Later.
 
 Status as of 2026-12-21, `main` @ `5c17eb9`.
 
@@ -53,6 +54,9 @@ in the npm package.
 | `trawl mcp --help`; `trawl cookies import` creates profile parents `0700` as `trawl login` does | done, unreleased | #204 / PR #206 |
 | Shared test helpers (browser skip guard, `runBin`, `assertNoValue`), one subprocess contract, cross-process budget-lock test | done | #115 / PR #121, #207, #209, `tests/helpers.mjs` |
 
+Marketing closed its 0.5.0 adoption task for the screenshot script and
+`pulse` as completed on 2026-11-20. [Downstream issue](https://github.com/2AMLogic/marketing/issues/625)
+
 The tracker holds one open issue, #106, the Champion's hold digest (zero
 holds), which is not work. There are no open pull requests.
 
@@ -66,13 +70,12 @@ Nothing is in flight. Every issue filed since 0.5.0 (#164 to #209) is closed:
 - **Release what is on `main`.** `[Unreleased]` holds two `Changed` entries
   (#164, #185) and four `Fixed` entries (#193, #199, #202, #204), and the
   `PATH` binary does not reflect any of them until a release is installed
-  (`CLAUDE.md`). The procedure is `.repo/release-policy.md`: a release PR the
-  operator merges, then the tag on its merge commit. No release issue is
-  open; see the open questions. Done when: the tag and the npm version exist.
-- **Help downstream callers adopt 0.5.0.** The new defaults change behaviour
-  for anything running trawl unattended; the 2AMLogic marketing repo's
-  screenshot script and its `pulse` tool are tracked in marketing#625, whose
-  state this file does not track. Done when: that issue closes.
+  (`CLAUDE.md`). After the operator merges the release PR, tag its merge
+  commit, push the tag and publish the GitHub Release for that tag. Publishing
+  the Release starts the npm workflow. The owner approves deployment to the
+  protected `npm-publish` environment on every automated release. Verify that
+  `npm view @rjwalters/trawl version` reports the new version. No release
+  issue is open. [Release policy](.repo/release-policy.md)
 
 ## Later
 
@@ -101,12 +104,12 @@ None of these has an issue yet.
 
 ## Blocked and waiting
 
-- **Automated npm publishing waits on a one-time operator step.**
-  `.github/workflows/release.yml` publishes by npm trusted publishing, which
-  needs the package owner's trusted-publisher registration on npmjs.com;
-  until then the workflow's publish fails and the manual fallback applies
-  (`.repo/release-policy.md`). The repository does not record whether the
-  registration has been done.
+- **Confirm npm trusted-publisher registration.** Before the first automated
+  release, the package owner should confirm on npmjs.com that the one-time
+  registration names `2AMLogic/trawl`, `release.yml` and the `npm-publish`
+  environment. The repository does not record whether registration is
+  complete. If it is missing, the release policy documents how the owner can
+  publish manually from the tag.
 - **#106** is not work: it is the Champion's merge-risk hold digest, currently
   recording zero holds.
 
@@ -122,8 +125,8 @@ None of these has an issue yet.
 - A crawl mode: its absence is one of the abuse limits (`CLAUDE.md`, README,
   Etiquette).
 - A new refusal on the fetch path without an operator decision recorded in an
-  issue first; no change may make a single paced read fail because of
-  `robots.txt` (`CLAUDE.md`, #140).
+  issue first. A `robots.txt` disallow rule stays advisory by default
+  (`CLAUDE.md`, #140).
 
 ## Open direction questions
 
