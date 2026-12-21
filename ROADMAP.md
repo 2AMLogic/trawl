@@ -1,13 +1,20 @@
 # trawl roadmap
 
-`trawl` fetches client-rendered web pages from the command line, as a library
-and as a read-only MCP server, and behaves politely by default while doing it.
+`trawl` is "curl for the JavaScript web": it renders a client-side page in
+headless Chromium and prints what a human would see, from the command line, as
+a library and as a read-only MCP server (README). It is the local, no-account
+option, and it behaves politely by default: a single user-directed page read
+is never gated, and abuse is limited by rate and volume (per-origin pacing, a
+shared page budget, cooldowns on blocks) with no crawl mode (`CLAUDE.md`,
+#140). No deliverable larger than the 0.5.0 release is recorded; what remains
+is releasing what has merged since and the documented caveats under Later.
 
-Status as of 2026-11-19, `main` @ `57860d5`.
+Status as of 2026-12-21, `main` @ `5c17eb9`.
 
-This file is the hand-written direction. `WORK_PLAN.md` is the generated view
-of the tracker's label state and `WORK_LOG.md` the generated record of what
-merged; neither is edited by hand.
+This file is the hand-written direction: it orders the work. The evidence of
+record is `CHANGELOG.md`, the README and the tests. `WORK_PLAN.md` is the
+generated view of the tracker's label state and `WORK_LOG.md` the generated
+record of what merged; neither is edited by hand.
 
 ## Where it stands
 
@@ -15,8 +22,10 @@ Released: **0.5.0** (tag `v0.5.0`, on npm as `@rjwalters/trawl@0.5.0`,
 `CHANGELOG.md`). It moved abuse limits from `robots.txt` to rate and volume:
 `robots.txt` is advisory, default pacing is slower, a shared per-origin page
 budget caps volume, and block pages are refused with a cooldown. Everything in
-the table is on `main` and covered by `npm test`, which CI runs on Node 22 and
-Node 24 (`.github/workflows/ci.yml`, Ubuntu).
+the table is on `main` and covered by `npm test`, which CI runs on Ubuntu
+(Node 22 and Node 24) and on macOS (Node 24) (`.github/workflows/ci.yml`,
+#186). Rows marked "unreleased" are in `CHANGELOG.md` `[Unreleased]` and not
+in the npm package.
 
 | Area | State | Evidence |
 | --- | --- | --- |
@@ -26,7 +35,7 @@ Node 24 (`.github/workflows/ci.yml`, Ubuntu).
 | HAR capture, `--har-omit-content`, `--har-redact` | done | #84 / PR #85, `tests/har-redact.test.mjs` |
 | `robots.txt` consulted for every `http(s)` fetch; advisory by default (`Crawl-delay` applies), `--respect-robots` for strict refusal | done | #37, #143, `src/robots.mjs` |
 | `robots.txt` rule paths honour `*` and a trailing `$` (RFC 9309 §2.2.3) | done | #109 / PR #114, `tests/robots.test.mjs` |
-| `robots.txt` matching normalises percent-encoding on both sides (RFC 9309 §2.2.2) | done | #185, `tests/robots.test.mjs` |
+| `robots.txt` matching normalises percent-encoding on both sides (RFC 9309 §2.2.2) | done, unreleased | #185, `tests/robots.test.mjs` |
 | Per-origin pacing across runs (3,000 ms default floor plus jitter), `Crawl-delay` honored | done | #38, #141, `src/pacing.mjs` |
 | Shared per-origin page budget, 60/hour and 200/day (exit code 5, `--ignore-budget`) | done | #141, `src/budget.mjs`, `tests/budget.test.mjs` |
 | Per-origin cooldown after 403/429/503 (exit code 4); main-frame `403` and challenge pages refused | done | #39 / PR #61, #142, #149, `src/cooldown.mjs` |
@@ -37,22 +46,33 @@ Node 24 (`.github/workflows/ci.yml`, Ubuntu).
 | MCP server: `fetch_page`, `fetch_links`, output budget | done | `src/mcp.mjs`, `tests/mcp.test.mjs` |
 | MCP load controls: `wait_until`, `settle_ms`, `timeout_ms` on both tools | done | #110 / PR #117, `tests/mcp.test.mjs` |
 | README usage block and MCP tool table pinned to `--help` and the tool schema | done | #74 / PR #80, `tests/readme.test.mjs` |
-| Shared test helpers (browser skip guard, `runBin`, `assertNoValue`) | done | #115 / PR #121, `tests/helpers.mjs` |
+| Loopback origins exempt from the page budget and the default pacing floor | done, unreleased | #164, `CLAUDE.md` |
+| Bad or blank `--wait-until`, `--timeout`, `--settle` refused before any budget, network or browser work | done, unreleased | #193 / PR #194 |
+| `trawl login` checks its arguments first, supports `--help`, closes the browser on a failed navigation | done, unreleased | #199 / PR #201 |
+| `--option=value` read by the cURL cookie and User-Agent parsers | done, unreleased | #202 / PR #203 |
+| `trawl mcp --help`; `trawl cookies import` creates profile parents `0700` as `trawl login` does | done, unreleased | #204 / PR #206 |
+| Shared test helpers (browser skip guard, `runBin`, `assertNoValue`), one subprocess contract, cross-process budget-lock test | done | #115 / PR #121, #207, #209, `tests/helpers.mjs` |
 
 The tracker holds one open issue, #106, the Champion's hold digest (zero
 holds), which is not work. There are no open pull requests.
 
 ## Now
 
-Nothing is in flight. The 0.5.0 work (#140 to #145) and its follow-ons
-(#149, #152 to #156) have all merged and shipped.
+Nothing is in flight. Every issue filed since 0.5.0 (#164 to #209) is closed:
+#180 as not planned, the rest with their work on `main`.
 
 ## Next
 
+- **Release what is on `main`.** `[Unreleased]` holds two `Changed` entries
+  (#164, #185) and four `Fixed` entries (#193, #199, #202, #204), and the
+  `PATH` binary does not reflect any of them until a release is installed
+  (`CLAUDE.md`). The procedure is `.repo/release-policy.md`: a release PR the
+  operator merges, then the tag on its merge commit. No release issue is
+  open; see the open questions. Done when: the tag and the npm version exist.
 - **Help downstream callers adopt 0.5.0.** The new defaults change behaviour
   for anything running trawl unattended; the 2AMLogic marketing repo's
-  screenshot script and its `pulse` tool are tracked in marketing#625.
-  Done when: that issue closes.
+  screenshot script and its `pulse` tool are tracked in marketing#625, whose
+  state this file does not track. Done when: that issue closes.
 
 ## Later
 
@@ -73,16 +93,20 @@ Direction, each with the question to answer first.
 - **Paging long MCP results.** `src/mcp.mjs` truncates at a character budget
   and says pagination is not in v1. Question: do agents hit the budget on
   pages where `selector` and `fetch_links` do not help?
-- **CI beyond Ubuntu.** `trawl login` had a macOS-only hang (#96) and
-  `src/browser.mjs` has Windows paths, but CI runs on Ubuntu only. Question:
-  which of the browser-resolution and login tests can run headless on those
-  runners?
+- **CI on Windows.** `src/browser.mjs` has Windows paths, and CI now runs
+  on Ubuntu and macOS (#186) but not Windows. Question: which of the
+  browser-resolution and login tests can run headless on a Windows runner?
+
+None of these has an issue yet.
 
 ## Blocked and waiting
 
-Nothing is parked on an upstream release, and nothing waits on a decision.
-One tracker entry is not work at all:
-
+- **Automated npm publishing waits on a one-time operator step.**
+  `.github/workflows/release.yml` publishes by npm trusted publishing, which
+  needs the package owner's trusted-publisher registration on npmjs.com;
+  until then the workflow's publish fails and the manual fallback applies
+  (`.repo/release-policy.md`). The repository does not record whether the
+  registration has been done.
 - **#106** is not work: it is the Champion's merge-risk hold digest, currently
   recording zero holds.
 
@@ -95,3 +119,18 @@ One tracker entry is not work at all:
 - Click, type, navigate, cookies or profiles on the MCP server: it stays
   read-only by design (`src/mcp.mjs` header, README "As an MCP server").
 - A hosted service or account: this is the local option (README "Why not X?").
+- A crawl mode: its absence is one of the abuse limits (`CLAUDE.md`, README,
+  Etiquette).
+- A new refusal on the fetch path without an operator decision recorded in an
+  issue first; no change may make a single paced read fail because of
+  `robots.txt` (`CLAUDE.md`, #140).
+
+## Open direction questions
+
+1. When should the `[Unreleased]` changes ship, and as which version? Two of
+   them are `Changed` entries (#164, #185), and no release issue is open.
+2. With the tracker empty, which of the five Later items, if any, should be
+   filed as work next, or is trawl in maintenance until a caller reports a
+   need?
+3. Is Windows a supported platform that CI should cover, or are the Windows
+   paths in `src/browser.mjs` best-effort?
