@@ -15,6 +15,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { selectors } from "playwright-core";
 import { createBudgetStore } from "../src/budget.mjs";
 import { createCooldownStore } from "../src/cooldown.mjs";
 import {
@@ -206,6 +207,40 @@ test("returns the link a --selector matches directly for --format links", opts, 
 	assert.equal(body, link("solo", "Solo link"));
 });
 
+test("keeps a link when its scope moves from a container to the anchor", opts, async () => {
+	// Move the selection at the next microtask, between browser calls. Either
+	// selection contains the nav link, so a single snapshot must return it.
+	await selectors.register("movingScope", () => {
+		const query = (root, selector) => {
+			const container = root.querySelector(selector);
+			const selected = container.querySelector(".selected") ?? container;
+			queueMicrotask(() => container.firstElementChild.classList.add("selected"));
+			return selected;
+		};
+		return { query, queryAll: (root, selector) => [query(root, selector)] };
+	});
+	const { body } = await render(linksUrl(), {
+		format: "links",
+		selector: "movingScope=nav",
+	});
+	assert.equal(body, link("nav", "Nav link"));
+});
+
+test("lists a directly selected SVG link with its resolved URL and text", opts, async () => {
+	const url = fixtureUrl(
+		`<base href="https://example.com/">
+		 <svg>
+		   <a id="map" href="map"><text>  Map  </text></a>
+		   <a href="http://["><text>Malformed</text></a>
+		 </svg>`,
+		"svg-link.html",
+	);
+	const { body } = await render(url, { format: "links", selector: "#map" });
+	assert.equal(body, link("map", "Map"));
+	const unscoped = await render(url, { format: "links" });
+	assert.equal(unscoped.body, `${link("map", "Map")}\nhttp://[\tMalformed`);
+});
+
 test("lists each anchor once, in document order, for overlapping link scopes", opts, async () => {
 	const { body } = await render(linksUrl(), {
 		format: "links",
@@ -245,6 +280,27 @@ test("takes a Playwright selector as the --selector for --format links", opts, a
 	assert.equal(body, link("nav", "Nav link"));
 });
 
+test("lists links in document order when Playwright ranks scopes by proximity", opts, async () => {
+	const url = fixtureUrl(
+		`<base href="https://example.com/">
+		 <style>.group { height: 15px } #ref { height: 12px }</style>
+		 <div class="group"><a href="one">One</a></div>
+		 <div class="group"><a href="two">Two</a></div>
+		 <div id="ref"></div>
+		 <div class="group"><a href="three">Three</a></div>`,
+		"near-links.html",
+	);
+	const { body } = await render(url, {
+		format: "links",
+		selector: ".group:near(#ref)",
+	});
+	assert.equal(body, [
+		link("one", "One"),
+		link("two", "Two"),
+		link("three", "Three"),
+	].join("\n"));
+});
+
 test("returns an empty body for a --selector that matches nothing", opts, async () => {
 	const { body } = await render(linksUrl(), {
 		format: "links",
@@ -268,6 +324,9 @@ const SHADOW_LINKS = `<!doctype html>
     '<a href="https://example.com/shadow-2">Shadow two</a>';
   document.getElementById("closed").attachShadow({ mode: "closed" }).innerHTML =
     '<a href="https://example.com/closed">Closed</a>';
+  const secondBody = document.createElement("body");
+  secondBody.innerHTML = '<a href="https://example.com/light-3">Light three</a>';
+  document.documentElement.append(secondBody);
 </script>`;
 
 test("still lists links inside open shadow roots for --format links", opts, async () => {
@@ -278,6 +337,7 @@ test("still lists links inside open shadow roots for --format links", opts, asyn
 		[
 			link("light-1", "Light one"),
 			link("light-2", "Light two"),
+			link("light-3", "Light three"),
 			link("shadow-1", "Shadow one"),
 			link("shadow-2", "Shadow two"),
 		].join("\n"),

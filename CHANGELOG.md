@@ -49,11 +49,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the footer's links came out. A selector that named an `<a href>` directly
   returned nothing, and a Playwright selector that is not plain CSS
   (`xpath=//nav`) stopped being valid once `a[href]` was appended. The scope
-  is now resolved the way `text`, `html` and `markdown --no-readability`
-  resolve it, and the anchors are collected under each match: a match that is
-  itself an anchor is listed, nested or overlapping scopes (`body, nav`) list
-  each anchor once, and the order is document order. With no `--selector`
-  the output is unchanged, links inside open shadow roots included.
+  and its links are now read together. Each matching anchor and each anchor
+  inside a matching scope appears once in document order, even for overlapping
+  or proximity-ranked scopes. Unscoped output keeps its original link order,
+  including across open shadow roots. SVG links now print their resolved URL
+  and trimmed text.
 
 - **A bad `--wait-until`, `--timeout` or `--settle` fails before any
   request, and a blank value is no longer silently taken as `0` or the

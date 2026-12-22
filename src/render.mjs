@@ -737,6 +737,34 @@ async function extractMarkdown(page, { selector, readability }) {
 	return turndown.turndown(await scopedHtml(page, selector ?? "body")).trim();
 }
 
+async function extractLinks(page, selector) {
+	// Keep the single unscoped query for its ordering across bodies and shadow roots.
+	let anchors = page.locator("body a[href]");
+	if (selector != null) {
+		const scope = page.locator(selector);
+		const descendants = scope.locator("a[href]");
+		const direct = scope.and(page.locator("a[href]"));
+		// Playwright evaluates the union in one DOM state and returns distinct
+		// elements in document order, including when the scope is ranked by :near().
+		anchors = descendants.or(direct);
+	}
+	return anchors.evaluateAll((elements) =>
+		elements.map((a) => {
+			let href = a.href;
+			if (typeof href !== "string") {
+				// SVG anchors expose an SVGAnimatedString.
+				href = a.getAttribute("href");
+				try {
+					href = new URL(href, a.baseURI).href;
+				} catch {
+					// HTML anchors also keep the literal href for an invalid URL.
+				}
+			}
+			return `${href}\t${(a.innerText ?? a.textContent).trim()}`;
+		}).join("\n"),
+	);
+}
+
 async function extract(page, { format, selector, readability }) {
 	const scope = selector ?? "body";
 
@@ -747,29 +775,7 @@ async function extract(page, { format, selector, readability }) {
 	}
 
 	if (format === "links") {
-		// Resolve the scope with a locator — as `text` and `html` below do —
-		// and collect `a[href]` under each match. Appending `a[href]` to the
-		// selector string scoped only the part after a list's last comma
-		// (`nav, footer a[href]` is the <nav> itself plus the footer's links),
-		// broke any Playwright selector that is not plain CSS, and never saw
-		// a match that is itself an anchor. The locator lists each anchor once
-		// however scopes nest or repeat, in document order.
-		//
-		// `:scope` is what picks up a match that is an anchor itself, but it
-		// also changes the order Playwright walks shadow roots in, so it joins
-		// only when there is such a match: with no selector the output keeps
-		// its exact order.
-		const scopes = page.locator(scope);
-		const matchesAnchor = await scopes.evaluateAll((els) =>
-			els.some((el) => el.matches("a[href]")),
-		);
-		const anchors = scopes.locator(
-			matchesAnchor ? "a[href], :scope:is(a[href])" : "a[href]",
-		);
-		const links = await anchors.evaluateAll((as) =>
-			as.map((a) => ({ href: a.href, text: a.innerText.trim() })),
-		);
-		return links.map((l) => `${l.href}\t${l.text}`).join("\n");
+		return extractLinks(page, selector);
 	}
 
 	// `text` and `html` both operate on element matches. A page can legitimately
