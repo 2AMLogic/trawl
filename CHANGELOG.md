@@ -42,6 +42,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **On Linux, the browser lookup follows `XDG_CACHE_HOME` (#221).** Playwright
+  installs its browsers under `$XDG_CACHE_HOME/ms-playwright` when that
+  variable is set, but trawl looked only in `~/.cache/ms-playwright`, so on a
+  host that sets it trawl threw `NoBrowserError` right after following its own
+  install advice (`npx playwright install chromium --only-shell`), and
+  `trawl login` could not find the cached full Chromium. The lookup now applies
+  the rule the state directory already follows: an absolute `XDG_CACHE_HOME` is
+  used, and a relative or empty one falls back to `~/.cache`. The path named in
+  `NoBrowserError` follows too. macOS and Windows are unchanged.
 - **`-f links` and MCP `fetch_links` scope a selector list to every match
   (#215).** `--selector 'nav, footer'` was spliced into a single CSS string,
   `nav, footer a[href]`, so the output listed the `<nav>` element itself — a

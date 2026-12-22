@@ -1,6 +1,8 @@
 // Cache-lookup tests for src/browser.mjs. Each test builds a fake
 // ms-playwright cache in a temp dir and injects platform/arch/home, so no
-// browser is needed and these always run.
+// browser is needed and these always run. The Linux lookups inject
+// `xdgCacheHome: ""` as well, so a test host that sets $XDG_CACHE_HOME never
+// redirects them into its own cache.
 
 import assert from "node:assert/strict";
 import {
@@ -25,6 +27,7 @@ import {
 	isLaunchableBrowser,
 	launchableBrowser,
 	markerIgnoredReason,
+	NoBrowserError,
 	NoHeadedBrowserError,
 	PROFILE_BROWSER_FILE,
 	profileBrowser,
@@ -54,24 +57,39 @@ function plantShell(root, rev, archDir, bin = "chrome-headless-shell") {
 }
 
 const linuxRoot = (home) => path.join(home, ".cache/ms-playwright");
+const xdgRoot = (xdg) => path.join(xdg, "ms-playwright");
+
+// A Linux x64 host with no XDG_CACHE_HOME. The injected empty string means
+// "none" and never falls through to the test host's own $XDG_CACHE_HOME.
+const linuxX64 = (home) => ({ platform: "linux", arch: "x64", home, xdgCacheHome: "" });
+
+// Set $XDG_CACHE_HOME for one test; restored afterwards.
+function withXdgCacheHome(t, value) {
+	const saved = process.env.XDG_CACHE_HOME;
+	process.env.XDG_CACHE_HOME = value;
+	t.after(() => {
+		if (saved === undefined) delete process.env.XDG_CACHE_HOME;
+		else process.env.XDG_CACHE_HOME = saved;
+	});
+}
 
 test("linux x64 resolves Playwright's current linux64 layout", (t) => {
 	const home = tempHome(t);
 	const bin = plantShell(linuxRoot(home), 1187, "linux64");
-	assert.equal(findCachedShell({ platform: "linux", arch: "x64", home }), bin);
+	assert.equal(findCachedShell(linuxX64(home)), bin);
 });
 
 test("linux x64 still resolves the legacy linux layout", (t) => {
 	const home = tempHome(t);
 	const bin = plantShell(linuxRoot(home), 1100, "linux");
-	assert.equal(findCachedShell({ platform: "linux", arch: "x64", home }), bin);
+	assert.equal(findCachedShell(linuxX64(home)), bin);
 });
 
 test("linux arm64 resolves the linux-arm64 layout", (t) => {
 	const home = tempHome(t);
 	const bin = plantShell(linuxRoot(home), 1187, "linux-arm64");
 	assert.equal(
-		findCachedShell({ platform: "linux", arch: "arm64", home }),
+		findCachedShell({ platform: "linux", arch: "arm64", home, xdgCacheHome: "" }),
 		bin,
 	);
 });
@@ -107,10 +125,7 @@ test("picks the highest revision numerically, not lexicographically", (t) => {
 	plantShell(root, 999, "linux64");
 	plantShell(root, 1099, "linux64");
 	const newest = plantShell(root, 1100, "linux64");
-	assert.equal(
-		findCachedShell({ platform: "linux", arch: "x64", home }),
-		newest,
-	);
+	assert.equal(findCachedShell(linuxX64(home)), newest);
 });
 
 test("highest revision wins across linux64 and legacy linux layouts", (t) => {
@@ -118,19 +133,90 @@ test("highest revision wins across linux64 and legacy linux layouts", (t) => {
 	const root = linuxRoot(home);
 	plantShell(root, 1099, "linux64");
 	const newest = plantShell(root, 1100, "linux");
-	assert.equal(
-		findCachedShell({ platform: "linux", arch: "x64", home }),
-		newest,
-	);
+	assert.equal(findCachedShell(linuxX64(home)), newest);
 });
 
 test("returns null when the cache root is missing", (t) => {
 	const home = tempHome(t);
-	assert.equal(findCachedShell({ platform: "linux", arch: "x64", home }), null);
+	assert.equal(findCachedShell(linuxX64(home)), null);
 	assert.equal(
 		findCachedShell({ platform: "darwin", arch: "arm64", home }),
 		null,
 	);
+});
+
+// --- XDG_CACHE_HOME on Linux (#221) ------------------------------------------
+//
+// Playwright installs under $XDG_CACHE_HOME/ms-playwright when that variable
+// is an absolute path, else under ~/.cache/ms-playwright — the rule
+// defaultStateDir already applies to trawl's own state directory.
+
+test("linux finds the headless shell under an absolute XDG_CACHE_HOME", (t) => {
+	const home = tempHome(t);
+	const xdg = tempHome(t);
+	const bin = plantShell(xdgRoot(xdg), 1187, "linux64");
+	assert.equal(findCachedShell({ ...linuxX64(home), xdgCacheHome: xdg }), bin);
+});
+
+test("a relative XDG_CACHE_HOME is ignored", (t) => {
+	const home = tempHome(t);
+	const bin = plantShell(linuxRoot(home), 1187, "linux64");
+	assert.equal(findCachedShell({ ...linuxX64(home), xdgCacheHome: "cache" }), bin);
+});
+
+test("an injected empty XDG_CACHE_HOME means none, not the host's $XDG_CACHE_HOME", (t) => {
+	const home = tempHome(t);
+	const bin = plantShell(linuxRoot(home), 1187, "linux64");
+	const xdg = tempHome(t);
+	plantShell(xdgRoot(xdg), 1255, "linux64");
+	withXdgCacheHome(t, xdg);
+	assert.equal(findCachedShell(linuxX64(home)), bin);
+});
+
+test("with nothing injected, an absolute $XDG_CACHE_HOME is followed", (t) => {
+	const home = tempHome(t);
+	const xdg = tempHome(t);
+	const bin = plantShell(xdgRoot(xdg), 1187, "linux64");
+	withXdgCacheHome(t, xdg);
+	assert.equal(findCachedShell({ platform: "linux", arch: "x64", home }), bin);
+});
+
+test("with nothing injected, a relative or empty $XDG_CACHE_HOME is ignored", (t) => {
+	const home = tempHome(t);
+	const bin = plantShell(linuxRoot(home), 1187, "linux64");
+	withXdgCacheHome(t, "");
+	for (const xdg of ["", "cache"]) {
+		process.env.XDG_CACHE_HOME = xdg;
+		assert.equal(findCachedShell({ platform: "linux", arch: "x64", home }), bin, xdg || "empty");
+	}
+});
+
+test("darwin and win32 ignore XDG_CACHE_HOME", (t) => {
+	const home = tempHome(t);
+	const xdg = tempHome(t);
+	// A newer build where XDG_CACHE_HOME points, which must not win here.
+	plantShell(xdgRoot(xdg), 1255, "linux64");
+	withXdgCacheHome(t, xdg);
+
+	const mac = plantShell(path.join(home, "Library/Caches/ms-playwright"), 1187, "mac-arm64");
+	assert.equal(
+		findCachedShell({ platform: "darwin", arch: "arm64", home, xdgCacheHome: xdg }),
+		mac,
+	);
+	assert.equal(findCachedShell({ platform: "darwin", arch: "arm64", home }), mac);
+
+	const localAppData = tempHome(t);
+	const win = plantShell(path.join(localAppData, "ms-playwright"), 1187, "win64", "chrome-headless-shell.exe");
+	assert.equal(
+		findCachedShell({ platform: "win32", arch: "x64", home, localAppData, xdgCacheHome: xdg }),
+		win,
+	);
+});
+
+test("NoBrowserError names the cache root that XDG_CACHE_HOME selects", (t) => {
+	const xdg = tempHome(t);
+	const err = new NoBrowserError({ platform: "linux", home: "/nonexistent", xdgCacheHome: xdg });
+	assert.ok(err.message.includes(`looked in ${xdgRoot(xdg)} and`), err.message);
 });
 
 // --- headed resolution for `trawl login` (#95) -------------------------------
@@ -165,13 +251,20 @@ test("linux x64 finds chrome-linux64/chrome, highest revision first", (t) => {
 	const home = tempHome(t);
 	plantFull(linuxRoot(home), 900, "chrome-linux64/chrome");
 	const bin = plantFull(linuxRoot(home), 1200, "chrome-linux64/chrome");
-	assert.equal(findCachedFullChromium({ platform: "linux", arch: "x64", home }), bin);
+	assert.equal(findCachedFullChromium(linuxX64(home)), bin);
+});
+
+test("linux finds the cached full Chromium under XDG_CACHE_HOME", (t) => {
+	const home = tempHome(t);
+	const xdg = tempHome(t);
+	const bin = plantFull(xdgRoot(xdg), 1200, "chrome-linux64/chrome");
+	assert.equal(findCachedFullChromium({ ...linuxX64(home), xdgCacheHome: xdg }), bin);
 });
 
 test("full-Chromium lookup ignores headless-shell builds", (t) => {
 	const home = tempHome(t);
 	plantShell(linuxRoot(home), 1200, "linux64");
-	assert.equal(findCachedFullChromium({ platform: "linux", arch: "x64", home }), null);
+	assert.equal(findCachedFullChromium(linuxX64(home)), null);
 });
 
 test("isHeadlessShell recognises the shell binary only", () => {
@@ -184,7 +277,7 @@ test("headed resolution never returns the headless shell, even when it is the on
 	const home = tempHome(t);
 	plantShell(linuxRoot(home), 1200, "linux64");
 	assert.throws(
-		() => resolveHeadedExecutablePath(undefined, { platform: "linux", arch: "x64", home, exists: onlyUnder(home) }),
+		() => resolveHeadedExecutablePath(undefined, { ...linuxX64(home), exists: onlyUnder(home) }),
 		NoHeadedBrowserError,
 	);
 });
@@ -193,7 +286,7 @@ test("headed resolution rejects an explicit headless-shell path", (t) => {
 	const home = tempHome(t);
 	const shell = plantShell(linuxRoot(home), 1200, "linux64");
 	assert.throws(
-		() => resolveHeadedExecutablePath(shell, { platform: "linux", arch: "x64", home, exists: onlyUnder(home) }),
+		() => resolveHeadedExecutablePath(shell, { ...linuxX64(home), exists: onlyUnder(home) }),
 		/cannot open a window/,
 	);
 });
