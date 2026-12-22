@@ -36,5 +36,4 @@ jobs:
           # natively — no NODE_AUTH_TOKEN is set by design.
           node-version: "24.22.1"
           registry-url: https://registry.npmjs.org
-      - run: npm install --no-audit --no-fund
       - run: npm publish --provenance --access public
