@@ -174,6 +174,122 @@ test("scopes extraction to --selector", opts, async () => {
 	assert.equal(body.trim(), "beta");
 });
 
+// One anchor in each of two scopes and one in neither, so a selector list has
+// to keep every part of its scope; a bare anchor, for a --selector that names
+// the link itself.
+const LINKS = `<!doctype html>
+<title>Links</title>
+<nav><a href="https://example.com/nav">Nav link</a></nav>
+<article><a href="https://example.com/main">Main link</a></article>
+<footer><a href="https://example.com/footer">Footer link</a></footer>
+<a id="solo" href="https://example.com/solo">Solo link</a>`;
+
+const link = (path, label) => `https://example.com/${path}\t${label}`;
+const linksUrl = () => fixtureUrl(LINKS, "links.html");
+
+test("scopes a selector list to every match for --format links", opts, async () => {
+	const { body } = await render(linksUrl(), {
+		format: "links",
+		selector: "nav, footer",
+	});
+	assert.equal(
+		body,
+		`${link("nav", "Nav link")}\n${link("footer", "Footer link")}`,
+	);
+});
+
+test("returns the link a --selector matches directly for --format links", opts, async () => {
+	const { body } = await render(linksUrl(), {
+		format: "links",
+		selector: "#solo",
+	});
+	assert.equal(body, link("solo", "Solo link"));
+});
+
+test("lists each anchor once, in document order, for overlapping link scopes", opts, async () => {
+	const { body } = await render(linksUrl(), {
+		format: "links",
+		selector: "body, nav",
+	});
+	assert.equal(
+		body,
+		[
+			link("nav", "Nav link"),
+			link("main", "Main link"),
+			link("footer", "Footer link"),
+			link("solo", "Solo link"),
+		].join("\n"),
+	);
+});
+
+test("orders a selector list's links by document order, anchors included", opts, async () => {
+	const { body } = await render(linksUrl(), {
+		format: "links",
+		selector: "footer, #solo, nav",
+	});
+	assert.equal(
+		body,
+		[
+			link("nav", "Nav link"),
+			link("footer", "Footer link"),
+			link("solo", "Solo link"),
+		].join("\n"),
+	);
+});
+
+test("takes a Playwright selector as the --selector for --format links", opts, async () => {
+	const { body } = await render(linksUrl(), {
+		format: "links",
+		selector: "xpath=//nav",
+	});
+	assert.equal(body, link("nav", "Nav link"));
+});
+
+test("returns an empty body for a --selector that matches nothing", opts, async () => {
+	const { body } = await render(linksUrl(), {
+		format: "links",
+		selector: "aside",
+	});
+	assert.equal(body, "");
+});
+
+// Anchors in an open shadow root are part of the page and stay listed; a
+// closed one is not reachable and never was. The order pinned for the
+// no-selector case is the one the old query produced.
+const SHADOW_LINKS = `<!doctype html>
+<title>Shadow links</title>
+<a href="https://example.com/light-1">Light one</a>
+<div id="open"></div>
+<a href="https://example.com/light-2">Light two</a>
+<div id="closed"></div>
+<script>
+  document.getElementById("open").attachShadow({ mode: "open" }).innerHTML =
+    '<a href="https://example.com/shadow-1">Shadow one</a>' +
+    '<a href="https://example.com/shadow-2">Shadow two</a>';
+  document.getElementById("closed").attachShadow({ mode: "closed" }).innerHTML =
+    '<a href="https://example.com/closed">Closed</a>';
+</script>`;
+
+test("still lists links inside open shadow roots for --format links", opts, async () => {
+	const url = fixtureUrl(SHADOW_LINKS, "shadow-links.html");
+	const { body } = await render(url, { format: "links" });
+	assert.equal(
+		body,
+		[
+			link("light-1", "Light one"),
+			link("light-2", "Light two"),
+			link("shadow-1", "Shadow one"),
+			link("shadow-2", "Shadow two"),
+		].join("\n"),
+	);
+
+	const scoped = await render(url, { format: "links", selector: "#open" });
+	assert.equal(
+		scoped.body,
+		`${link("shadow-1", "Shadow one")}\n${link("shadow-2", "Shadow two")}`,
+	);
+});
+
 test("returns null for screenshot when none was requested", opts, async () => {
 	const { screenshot } = await render(fixtureUrl(SPA, "spa.html"));
 	assert.equal(screenshot, null);

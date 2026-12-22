@@ -747,7 +747,26 @@ async function extract(page, { format, selector, readability }) {
 	}
 
 	if (format === "links") {
-		const links = await page.$$eval(`${scope} a[href]`, (as) =>
+		// Resolve the scope with a locator — as `text` and `html` below do —
+		// and collect `a[href]` under each match. Appending `a[href]` to the
+		// selector string scoped only the part after a list's last comma
+		// (`nav, footer a[href]` is the <nav> itself plus the footer's links),
+		// broke any Playwright selector that is not plain CSS, and never saw
+		// a match that is itself an anchor. The locator lists each anchor once
+		// however scopes nest or repeat, in document order.
+		//
+		// `:scope` is what picks up a match that is an anchor itself, but it
+		// also changes the order Playwright walks shadow roots in, so it joins
+		// only when there is such a match: with no selector the output keeps
+		// its exact order.
+		const scopes = page.locator(scope);
+		const matchesAnchor = await scopes.evaluateAll((els) =>
+			els.some((el) => el.matches("a[href]")),
+		);
+		const anchors = scopes.locator(
+			matchesAnchor ? "a[href], :scope:is(a[href])" : "a[href]",
+		);
+		const links = await anchors.evaluateAll((as) =>
 			as.map((a) => ({ href: a.href, text: a.innerText.trim() })),
 		);
 		return links.map((l) => `${l.href}\t${l.text}`).join("\n");

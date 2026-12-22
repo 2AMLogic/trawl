@@ -42,6 +42,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`-f links` and MCP `fetch_links` scope a selector list to every match
+  (#215).** `--selector 'nav, footer'` was spliced into a single CSS string,
+  `nav, footer a[href]`, so the output listed the `<nav>` element itself — a
+  line starting `undefined` — and silently dropped the links inside it; only
+  the footer's links came out. A selector that named an `<a href>` directly
+  returned nothing, and a Playwright selector that is not plain CSS
+  (`xpath=//nav`) stopped being valid once `a[href]` was appended. The scope
+  is now resolved the way `text`, `html` and `markdown --no-readability`
+  resolve it, and the anchors are collected under each match: a match that is
+  itself an anchor is listed, nested or overlapping scopes (`body, nav`) list
+  each anchor once, and the order is document order. With no `--selector`
+  the output is unchanged, links inside open shadow roots included.
+
 - **A bad `--wait-until`, `--timeout` or `--settle` fails before any
   request, and a blank value is no longer silently taken as `0` or the
   default (#193).** An unknown `--wait-until`, or a `--timeout`/`--settle`
