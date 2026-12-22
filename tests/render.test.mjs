@@ -280,6 +280,19 @@ test("takes a Playwright selector as the --selector for --format links", opts, a
 	assert.equal(body, link("nav", "Nav link"));
 });
 
+for (const selector of ["*css=nav", "*css=nav >> text=Here"]) {
+	test(`lists links inside the element captured by ${selector}`, opts, async () => {
+		const url = fixtureUrl(
+			`<base href="https://example.com/">
+			 <nav><a href="a">First</a><span>Here</span><a href="b">Second</a></nav>
+			 <a href="outside">Outside</a>`,
+			"capture-links.html",
+		);
+		const { body } = await render(url, { format: "links", selector });
+		assert.equal(body, `${link("a", "First")}\n${link("b", "Second")}`);
+	});
+}
+
 test("lists links in document order when Playwright ranks scopes by proximity", opts, async () => {
 	const url = fixtureUrl(
 		`<base href="https://example.com/">

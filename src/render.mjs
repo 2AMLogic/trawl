@@ -738,18 +738,35 @@ async function extractMarkdown(page, { selector, readability }) {
 }
 
 async function extractLinks(page, selector) {
-	// Keep the single unscoped query for its ordering across bodies and shadow roots.
-	let anchors = page.locator("body a[href]");
-	if (selector != null) {
-		const scope = page.locator(selector);
-		const descendants = scope.locator("a[href]");
-		const direct = scope.and(page.locator("a[href]"));
-		// Playwright evaluates the union in one DOM state and returns distinct
-		// elements in document order, including when the scope is ranked by :near().
-		anchors = descendants.or(direct);
-	}
-	return anchors.evaluateAll((elements) =>
-		elements.map((a) => {
+	// Evaluate the user's selector intact so Playwright captures the intended
+	// scope. With no selector, keep the original query and its shadow-root order.
+	const locator = page.locator(selector ?? "body a[href]");
+	return locator.evaluateAll((elements, scoped) => {
+		let anchors = elements;
+		if (scoped && elements.length) {
+			const scopes = new Set(elements);
+			const root = elements.length === 1 ? elements[0] : document.documentElement;
+			const stack = [{ element: root, inScope: false }];
+			anchors = [];
+			// Visit each element once, in document order, even when scopes overlap
+			// or Playwright ranks them by proximity. A host's light children come
+			// before its open shadow children, so push the latter onto the stack first.
+			while (stack.length) {
+				const { element, inScope } = stack.pop();
+				const selected = inScope || scopes.has(element);
+				if (selected && element.matches("a[href]")) anchors.push(element);
+				for (const parent of [element.shadowRoot, element]) {
+					for (
+						let child = parent?.lastElementChild;
+						child;
+						child = child.previousElementSibling
+					) {
+						stack.push({ element: child, inScope: selected });
+					}
+				}
+			}
+		}
+		return anchors.map((a) => {
 			let href = a.href;
 			if (typeof href !== "string") {
 				// SVG anchors expose an SVGAnimatedString.
@@ -761,8 +778,8 @@ async function extractLinks(page, selector) {
 				}
 			}
 			return `${href}\t${(a.innerText ?? a.textContent).trim()}`;
-		}).join("\n"),
-	);
+		}).join("\n");
+	}, selector != null);
 }
 
 async function extract(page, { format, selector, readability }) {

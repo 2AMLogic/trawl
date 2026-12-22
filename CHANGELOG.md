@@ -48,10 +48,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   line starting `undefined` — and silently dropped the links inside it; only
   the footer's links came out. A selector that named an `<a href>` directly
   returned nothing, and a Playwright selector that is not plain CSS
-  (`xpath=//nav`) stopped being valid once `a[href]` was appended. The scope
-  and its links are now read together. Each matching anchor and each anchor
-  inside a matching scope appears once in document order, even for overlapping
-  or proximity-ranked scopes. Unscoped output keeps its original link order,
+  (`xpath=//nav`) stopped being valid once `a[href]` was appended. Playwright
+  capture selectors such as `*css=nav >> text=Here` now list links inside the
+  captured element. Each matching anchor and each anchor inside a matching
+  scope appears once in document order, even for overlapping or
+  proximity-ranked scopes. Unscoped output keeps its original link order,
   including across open shadow roots. SVG links now print their resolved URL
   and trimmed text.
 
