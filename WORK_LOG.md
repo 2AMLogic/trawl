@@ -5,6 +5,15 @@ Maintained by the Loom Guide role; entries are appended automatically.
 
 ## Entries
 
+### 2026-12-22
+
+- **PR #223**: fix: follow XDG_CACHE_HOME in the Linux browser cache lookup
+- **PR #222**: chore: install the CI browser with the locked playwright-core CLI
+- **PR #216**: fix: resolve the links scope by locator before collecting anchors
+- **Issue #221** (closed): Linux browser lookup ignores XDG_CACHE_HOME, unlike Playwright and trawl's state dir
+- **Issue #218** (closed): Install the CI browser with the locked Playwright Core CLI
+- **Issue #215** (closed): Link extraction mis-scopes a selector list: `-s 'nav, footer' -f links` emits `undefined` and drops the nav links
+
 ### 2026-12-21
 
 - **PR #213**: docs: refresh the roadmap to 2026-12-21
