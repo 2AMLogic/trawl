@@ -17,8 +17,8 @@ import {
 import { arch, homedir, platform } from "node:os";
 import path from "node:path";
 
-// `env` lets tests inject platform/arch/home/LOCALAPPDATA; callers pass
-// nothing and get the real host values.
+// `env` lets tests inject platform/arch/home/xdgCacheHome/LOCALAPPDATA;
+// callers pass nothing and get the real host values.
 export function cacheRoot(env = {}) {
 	const home = env.home ?? homedir();
 	switch (env.platform ?? platform()) {
@@ -29,8 +29,15 @@ export function cacheRoot(env = {}) {
 				env.localAppData ?? process.env.LOCALAPPDATA ?? home,
 				"ms-playwright",
 			);
-		default:
-			return path.join(home, ".cache/ms-playwright");
+		default: {
+			// Playwright's registry follows $XDG_CACHE_HOME on Linux, as trawl's
+			// own state directory does (defaultStateDir). A relative value is
+			// ignored, as the XDG spec requires; an injected empty string means
+			// "no XDG value" rather than the host's.
+			const xdg = env.xdgCacheHome ?? process.env.XDG_CACHE_HOME;
+			const cache = xdg && path.isAbsolute(xdg) ? xdg : path.join(home, ".cache");
+			return path.join(cache, "ms-playwright");
+		}
 	}
 }
 
@@ -186,10 +193,10 @@ export function resolveHeadedExecutablePath(explicit, env = {}) {
 }
 
 export class NoBrowserError extends Error {
-	constructor() {
+	constructor(env = {}) {
 		super(
 			[
-				`No Chromium binary found (looked in ${cacheRoot()} and the usual system paths).`,
+				`No Chromium binary found (looked in ${cacheRoot(env)} and the usual system paths).`,
 				"",
 				"Install one with:",
 				"  npx --yes playwright install chromium --only-shell",
