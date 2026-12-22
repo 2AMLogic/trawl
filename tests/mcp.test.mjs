@@ -20,7 +20,7 @@ import {
 	truncate,
 } from "../src/mcp.mjs";
 import { DEFAULT_MAX_SCROLLS, WAIT_UNTIL as RENDER_WAIT_UNTIL } from "../src/render.mjs";
-import { binLink, browserOpts as opts, fixtureUrl as sharedFixtureUrl, runBin } from "./helpers.mjs";
+import { binLink, browserOpts as opts, fixtureUrl as sharedFixtureUrl, runBin, runViaBin } from "./helpers.mjs";
 
 // A render stub that records what it was handed and replays a canned result.
 function stubRender(body = "ok") {
@@ -717,4 +717,29 @@ test("fetch_links returns the same list as -f links", opts, async () => {
 	const viaFormat = await callTool("fetch_page", { url, format: "links" });
 	assert.match(text(viaTool), /https:\/\/example\.com\/a\tFirst/);
 	assert.equal(text(viaTool), text(viaFormat));
+});
+
+test("fetch_links scopes a selector list the way -f links does", opts, async () => {
+	const url = fixtureUrl(
+		`<!doctype html>
+		<title>Links</title>
+		<nav><a href="https://example.com/nav">Nav link</a></nav>
+		<footer><a href="https://example.com/footer">Footer link</a></footer>`,
+		"links.html",
+	);
+	const expected = "https://example.com/nav\tNav link\nhttps://example.com/footer\tFooter link";
+	const viaTool = await callTool("fetch_links", { url, selector: "nav, footer" });
+	const viaFormat = await callTool("fetch_page", {
+		url,
+		format: "links",
+		selector: "nav, footer",
+	});
+	assert.equal(viaTool.isError, undefined);
+	assert.equal(text(viaTool), expected);
+	assert.equal(text(viaTool), text(viaFormat));
+
+	// Through the bin symlink, the way a PATH install runs `trawl -f links`.
+	const cli = await runViaBin(["-f", "links", "-s", "nav, footer", url], {}, "trawl-mcp-links-");
+	assert.equal(cli.code, 0, cli.stderr);
+	assert.equal(cli.stdout, `${expected}\n`);
 });

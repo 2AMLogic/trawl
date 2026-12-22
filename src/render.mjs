@@ -737,6 +737,53 @@ async function extractMarkdown(page, { selector, readability }) {
 	return turndown.turndown(await scopedHtml(page, selector ?? "body")).trim();
 }
 
+async function extractLinks(page, selector) {
+	// Evaluate the user's selector intact so Playwright captures the intended
+	// scope. With no selector, keep the original query and its shadow-root order.
+	const locator = page.locator(selector ?? "body a[href]");
+	return locator.evaluateAll((elements, scoped) => {
+		let anchors = elements;
+		if (scoped && elements.length) {
+			const scopes = new Set(elements);
+			const root = elements.length === 1 ? elements[0] : document.documentElement;
+			const stack = [{ element: root, inScope: false }];
+			anchors = [];
+			// Visit each element once, in document order, even when scopes overlap
+			// or Playwright ranks them by proximity. A host's light children come
+			// before its open shadow children, so push the latter onto the stack first.
+			while (stack.length) {
+				const { element, inScope } = stack.pop();
+				const selected = inScope || scopes.has(element);
+				// Named controls can hide DOM properties on a form. Use the
+				// Element prototype for both matching and reading its children.
+				if (selected && Element.prototype.matches.call(element, "a[href]")) {
+					anchors.push(element);
+				}
+				const shadowRoot = Reflect.get(Element.prototype, "shadowRoot", element);
+				const children = Reflect.get(Element.prototype, "children", element);
+				for (const siblings of [shadowRoot?.children ?? [], children]) {
+					for (let i = siblings.length - 1; i >= 0; i--) {
+						stack.push({ element: siblings[i], inScope: selected });
+					}
+				}
+			}
+		}
+		return anchors.map((a) => {
+			let href = a.href;
+			if (typeof href !== "string") {
+				// SVG anchors expose an SVGAnimatedString.
+				href = a.getAttribute("href");
+				try {
+					href = new URL(href, a.baseURI).href;
+				} catch {
+					// HTML anchors also keep the literal href for an invalid URL.
+				}
+			}
+			return `${href}\t${(a.innerText ?? a.textContent).trim()}`;
+		}).join("\n");
+	}, selector != null);
+}
+
 async function extract(page, { format, selector, readability }) {
 	const scope = selector ?? "body";
 
@@ -747,10 +794,7 @@ async function extract(page, { format, selector, readability }) {
 	}
 
 	if (format === "links") {
-		const links = await page.$$eval(`${scope} a[href]`, (as) =>
-			as.map((a) => ({ href: a.href, text: a.innerText.trim() })),
-		);
-		return links.map((l) => `${l.href}\t${l.text}`).join("\n");
+		return extractLinks(page, selector);
 	}
 
 	// `text` and `html` both operate on element matches. A page can legitimately

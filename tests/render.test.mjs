@@ -15,6 +15,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { selectors } from "playwright-core";
 import { createBudgetStore } from "../src/budget.mjs";
 import { createCooldownStore } from "../src/cooldown.mjs";
 import {
@@ -172,6 +173,228 @@ test("scopes extraction to --selector", opts, async () => {
 	);
 	const { body } = await render(url, { selector: "#b" });
 	assert.equal(body.trim(), "beta");
+});
+
+// One anchor in each of two scopes and one in neither, so a selector list has
+// to keep every part of its scope; a bare anchor, for a --selector that names
+// the link itself.
+const LINKS = `<!doctype html>
+<title>Links</title>
+<nav><a href="https://example.com/nav">Nav link</a></nav>
+<article><a href="https://example.com/main">Main link</a></article>
+<footer><a href="https://example.com/footer">Footer link</a></footer>
+<a id="solo" href="https://example.com/solo">Solo link</a>`;
+
+const link = (path, label) => `https://example.com/${path}\t${label}`;
+const linksUrl = () => fixtureUrl(LINKS, "links.html");
+
+test("scopes a selector list to every match for --format links", opts, async () => {
+	const { body } = await render(linksUrl(), {
+		format: "links",
+		selector: "nav, footer",
+	});
+	assert.equal(
+		body,
+		`${link("nav", "Nav link")}\n${link("footer", "Footer link")}`,
+	);
+});
+
+test("returns the link a --selector matches directly for --format links", opts, async () => {
+	const { body } = await render(linksUrl(), {
+		format: "links",
+		selector: "#solo",
+	});
+	assert.equal(body, link("solo", "Solo link"));
+});
+
+test("lists scoped links beside a form with a field named matches", opts, async () => {
+	const url = fixtureUrl(
+		`<base href="https://example.com/">
+		 <main>
+		   <form><label>Matches played <input type="number" name="matches"></label></form>
+		   <a href="stats">Statistics</a>
+		 </main>`,
+		"matches-form.html",
+	);
+	const { body } = await render(url, { format: "links", selector: "main" });
+	assert.equal(body, link("stats", "Statistics"));
+});
+
+test("visits form children and siblings once despite named controls", opts, async () => {
+	const url = fixtureUrl(
+		`<base href="https://example.com/">
+		 <main>
+		   <a href="before">Before</a>
+		   <form>
+		     <input name="previousElementSibling"><input name="lastElementChild"><input name="children">
+		     <fieldset name="shadowRoot"><a href="inside">Inside</a></fieldset>
+		     <a href="after">After</a>
+		   </form>
+		 </main>`,
+		"form-traversal.html",
+	);
+	const { body } = await render(url, { format: "links", selector: "main" });
+	assert.equal(body, [
+		link("before", "Before"),
+		link("inside", "Inside"),
+		link("after", "After"),
+	].join("\n"));
+});
+
+test("keeps a link when its scope moves from a container to the anchor", opts, async () => {
+	// Move the selection at the next microtask, between browser calls. Either
+	// selection contains the nav link, so a single snapshot must return it.
+	await selectors.register("movingScope", () => {
+		const query = (root, selector) => {
+			const container = root.querySelector(selector);
+			const selected = container.querySelector(".selected") ?? container;
+			queueMicrotask(() => container.firstElementChild.classList.add("selected"));
+			return selected;
+		};
+		return { query, queryAll: (root, selector) => [query(root, selector)] };
+	});
+	const { body } = await render(linksUrl(), {
+		format: "links",
+		selector: "movingScope=nav",
+	});
+	assert.equal(body, link("nav", "Nav link"));
+});
+
+test("lists a directly selected SVG link with its resolved URL and text", opts, async () => {
+	const url = fixtureUrl(
+		`<base href="https://example.com/">
+		 <svg>
+		   <a id="map" href="map"><text>  Map  </text></a>
+		   <a href="http://["><text>Malformed</text></a>
+		 </svg>`,
+		"svg-link.html",
+	);
+	const { body } = await render(url, { format: "links", selector: "#map" });
+	assert.equal(body, link("map", "Map"));
+	const unscoped = await render(url, { format: "links" });
+	assert.equal(unscoped.body, `${link("map", "Map")}\nhttp://[\tMalformed`);
+});
+
+test("lists each anchor once, in document order, for overlapping link scopes", opts, async () => {
+	const { body } = await render(linksUrl(), {
+		format: "links",
+		selector: "body, nav",
+	});
+	assert.equal(
+		body,
+		[
+			link("nav", "Nav link"),
+			link("main", "Main link"),
+			link("footer", "Footer link"),
+			link("solo", "Solo link"),
+		].join("\n"),
+	);
+});
+
+test("orders a selector list's links by document order, anchors included", opts, async () => {
+	const { body } = await render(linksUrl(), {
+		format: "links",
+		selector: "footer, #solo, nav",
+	});
+	assert.equal(
+		body,
+		[
+			link("nav", "Nav link"),
+			link("footer", "Footer link"),
+			link("solo", "Solo link"),
+		].join("\n"),
+	);
+});
+
+test("takes a Playwright selector as the --selector for --format links", opts, async () => {
+	const { body } = await render(linksUrl(), {
+		format: "links",
+		selector: "xpath=//nav",
+	});
+	assert.equal(body, link("nav", "Nav link"));
+});
+
+for (const selector of ["*css=nav", "*css=nav >> text=Here"]) {
+	test(`lists links inside the element captured by ${selector}`, opts, async () => {
+		const url = fixtureUrl(
+			`<base href="https://example.com/">
+			 <nav><a href="a">First</a><span>Here</span><a href="b">Second</a></nav>
+			 <a href="outside">Outside</a>`,
+			"capture-links.html",
+		);
+		const { body } = await render(url, { format: "links", selector });
+		assert.equal(body, `${link("a", "First")}\n${link("b", "Second")}`);
+	});
+}
+
+test("lists links in document order when Playwright ranks scopes by proximity", opts, async () => {
+	const url = fixtureUrl(
+		`<base href="https://example.com/">
+		 <style>.group { height: 15px } #ref { height: 12px }</style>
+		 <div class="group"><a href="one">One</a></div>
+		 <div class="group"><a href="two">Two</a></div>
+		 <div id="ref"></div>
+		 <div class="group"><a href="three">Three</a></div>`,
+		"near-links.html",
+	);
+	const { body } = await render(url, {
+		format: "links",
+		selector: ".group:near(#ref)",
+	});
+	assert.equal(body, [
+		link("one", "One"),
+		link("two", "Two"),
+		link("three", "Three"),
+	].join("\n"));
+});
+
+test("returns an empty body for a --selector that matches nothing", opts, async () => {
+	const { body } = await render(linksUrl(), {
+		format: "links",
+		selector: "aside",
+	});
+	assert.equal(body, "");
+});
+
+// Anchors in an open shadow root are part of the page and stay listed; a
+// closed one is not reachable and never was. The order pinned for the
+// no-selector case is the one the old query produced.
+const SHADOW_LINKS = `<!doctype html>
+<title>Shadow links</title>
+<a href="https://example.com/light-1">Light one</a>
+<div id="open"></div>
+<a href="https://example.com/light-2">Light two</a>
+<div id="closed"></div>
+<script>
+  document.getElementById("open").attachShadow({ mode: "open" }).innerHTML =
+    '<a href="https://example.com/shadow-1">Shadow one</a>' +
+    '<a href="https://example.com/shadow-2">Shadow two</a>';
+  document.getElementById("closed").attachShadow({ mode: "closed" }).innerHTML =
+    '<a href="https://example.com/closed">Closed</a>';
+  const secondBody = document.createElement("body");
+  secondBody.innerHTML = '<a href="https://example.com/light-3">Light three</a>';
+  document.documentElement.append(secondBody);
+</script>`;
+
+test("still lists links inside open shadow roots for --format links", opts, async () => {
+	const url = fixtureUrl(SHADOW_LINKS, "shadow-links.html");
+	const { body } = await render(url, { format: "links" });
+	assert.equal(
+		body,
+		[
+			link("light-1", "Light one"),
+			link("light-2", "Light two"),
+			link("light-3", "Light three"),
+			link("shadow-1", "Shadow one"),
+			link("shadow-2", "Shadow two"),
+		].join("\n"),
+	);
+
+	const scoped = await render(url, { format: "links", selector: "#open" });
+	assert.equal(
+		scoped.body,
+		`${link("shadow-1", "Shadow one")}\n${link("shadow-2", "Shadow two")}`,
+	);
 });
 
 test("returns null for screenshot when none was requested", opts, async () => {
