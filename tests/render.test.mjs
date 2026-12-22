@@ -207,6 +207,40 @@ test("returns the link a --selector matches directly for --format links", opts, 
 	assert.equal(body, link("solo", "Solo link"));
 });
 
+test("lists scoped links beside a form with a field named matches", opts, async () => {
+	const url = fixtureUrl(
+		`<base href="https://example.com/">
+		 <main>
+		   <form><label>Matches played <input type="number" name="matches"></label></form>
+		   <a href="stats">Statistics</a>
+		 </main>`,
+		"matches-form.html",
+	);
+	const { body } = await render(url, { format: "links", selector: "main" });
+	assert.equal(body, link("stats", "Statistics"));
+});
+
+test("visits form children and siblings once despite named controls", opts, async () => {
+	const url = fixtureUrl(
+		`<base href="https://example.com/">
+		 <main>
+		   <a href="before">Before</a>
+		   <form>
+		     <input name="previousElementSibling"><input name="lastElementChild"><input name="children">
+		     <fieldset name="shadowRoot"><a href="inside">Inside</a></fieldset>
+		     <a href="after">After</a>
+		   </form>
+		 </main>`,
+		"form-traversal.html",
+	);
+	const { body } = await render(url, { format: "links", selector: "main" });
+	assert.equal(body, [
+		link("before", "Before"),
+		link("inside", "Inside"),
+		link("after", "After"),
+	].join("\n"));
+});
+
 test("keeps a link when its scope moves from a container to the anchor", opts, async () => {
 	// Move the selection at the next microtask, between browser calls. Either
 	// selection contains the nav link, so a single snapshot must return it.

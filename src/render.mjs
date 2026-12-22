@@ -754,14 +754,16 @@ async function extractLinks(page, selector) {
 			while (stack.length) {
 				const { element, inScope } = stack.pop();
 				const selected = inScope || scopes.has(element);
-				if (selected && element.matches("a[href]")) anchors.push(element);
-				for (const parent of [element.shadowRoot, element]) {
-					for (
-						let child = parent?.lastElementChild;
-						child;
-						child = child.previousElementSibling
-					) {
-						stack.push({ element: child, inScope: selected });
+				// Named controls can hide DOM properties on a form. Use the
+				// Element prototype for both matching and reading its children.
+				if (selected && Element.prototype.matches.call(element, "a[href]")) {
+					anchors.push(element);
+				}
+				const shadowRoot = Reflect.get(Element.prototype, "shadowRoot", element);
+				const children = Reflect.get(Element.prototype, "children", element);
+				for (const siblings of [shadowRoot?.children ?? [], children]) {
+					for (let i = siblings.length - 1; i >= 0; i--) {
+						stack.push({ element: siblings[i], inScope: selected });
 					}
 				}
 			}
