@@ -3,7 +3,16 @@
 Chronological record of merged PRs and closed issues, newest first.
 Maintained by the Loom Guide role; entries are appended automatically.
 
+## Archives
+
+- [2026-10](work_log/WORK_LOG_2026-10.md)
+
 ## Entries
+
+### 2026-12-23
+
+- **PR #220**: chore: drop dependency install from the release publish job
+- **Issue #219** (closed): Publish the tagged npm package without a dependency install
 
 ### 2026-12-22
 
@@ -214,7 +223,3 @@ Maintained by the Loom Guide role; entries are appended automatically.
 - **Issue #56** (closed): Add a click step (--click <css>) to press buttons before extraction
 - **PR #57**: Add --click steps to press elements before extraction
 
-### 2026-10-23
-
-- **Issue #50** (closed): Pin workflow Node runtime to October security releases
-- **PR #51**: fix(security): pin patched Node workflow runtimes
