@@ -5,6 +5,25 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **A truncated MCP link list is cut after a whole link (#229).** When the
+  output of `fetch_links`, or of `fetch_page` with `format: "links"`, ran
+  past the character budget, the server cut it at a fixed position, which
+  could take the end off the last URL and leave one that still looked whole
+  but was never on the page. The list is now cut after the last link that
+  fits whole, and the notice counts the links ("returning 3 of 10 links")
+  instead of advising a `fetch_links` caller to use `fetch_links`; when not
+  even the first link fits, only the notice comes back. A link whose text
+  runs over several lines counts once and is never cut mid-text. Truncated
+  page text no longer ends in half of a surrogate pair, such as an emoji
+  split at the budget. Output within the budget, the default budget and
+  `TRAWL_MCP_MAX_CHARS` are unchanged. Library callers of `render()` with
+  `format: "links"` now also receive `links`, the records `body` was joined
+  from.
+
 ## [0.6.0] - 2026-12-24
 
 Loopback origins (`localhost`, `127.0.0.0/8`, `[::1]`) are now exempt from

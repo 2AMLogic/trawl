@@ -737,6 +737,10 @@ async function extractMarkdown(page, { selector, readability }) {
 	return turndown.turndown(await scopedHtml(page, selector ?? "body")).trim();
 }
 
+// One record per link, `href<TAB>text`, returned unjoined: the text keeps
+// newlines of its own (an anchor around block elements), so once joined the
+// list cannot be split back into records with confidence. `render()` joins
+// them into the body and passes the records along.
 async function extractLinks(page, selector) {
 	// Evaluate the user's selector intact so Playwright captures the intended
 	// scope. With no selector, keep the original query and its shadow-root order.
@@ -780,7 +784,7 @@ async function extractLinks(page, selector) {
 				}
 			}
 			return `${href}\t${(a.innerText ?? a.textContent).trim()}`;
-		}).join("\n");
+		});
 	}, selector != null);
 }
 
@@ -793,6 +797,7 @@ async function extract(page, { format, selector, readability }) {
 		return await extractMarkdown(page, { selector, readability });
 	}
 
+	// The records themselves rather than a body; see the caller.
 	if (format === "links") {
 		return extractLinks(page, selector);
 	}
@@ -1267,7 +1272,13 @@ export async function render(url, options = {}) {
 			checkInteractionNav = guard.checkNavigation;
 		}
 
-		const body = await extract(page, opts);
+		// `links` is the one format that comes back as its records instead of a
+		// body: a caller that has to cut a long list short — the MCP character
+		// budget (src/mcp.mjs) — needs the boundaries to leave every link it
+		// returns whole, and they cannot be recovered from the joined text.
+		const extracted = await extract(page, opts);
+		const links = Array.isArray(extracted) ? extracted : undefined;
+		const body = links ? links.join("\n") : extracted;
 
 		// Screenshots ride along on the same navigation as the text output —
 		// one page load, both artifacts. Playwright writes and PNG-encodes the
@@ -1299,6 +1310,8 @@ export async function render(url, options = {}) {
 			// throws on any failed step, so reaching this return implies all
 			// of them ran: the requested count is the performed count.
 			scrollsPerformed: scrollSteps.length,
+			// Only for `format: "links"`: the records `body` was joined from.
+			...(links && { links }),
 		};
 	} finally {
 		// Land the cooldown writes before anything else can fail: a block
