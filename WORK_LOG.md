@@ -11,6 +11,8 @@ Maintained by the Loom Guide role; entries are appended automatically.
 
 ### 2026-12-24
 
+- **PR #230**: fix(mcp): cut a truncated link list after a whole link
+- **Issue #229** (closed): MCP: do not cut a link in half when fetch_links output is truncated
 - **PR #227**: chore: release 0.6.0
 - **PR #226**: chore: pre-release dependency, CI, docs, and tooling updates
 
