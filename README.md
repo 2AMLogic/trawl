@@ -548,6 +548,11 @@ import { render } from "@rjwalters/trawl";
 const { body, status } = await render("https://example.com", { format: "text" });
 ```
 
+`FORMATS` (`["text", "html", "links", "title", "markdown"]`) and `WAIT_UNTIL`
+(`["load", "domcontentloaded", "networkidle"]`) are exported alongside
+`render()`, and invalid `format`, `waitUntil`, `timeout` or `settle` options
+reject before any budget, network or browser work.
+
 `render()` consults `robots.txt` for `http(s)` URLs before it navigates, but
 only as advice: a disallowed path or an unreachable `robots.txt` (5xx, network
 error, timeout) does not stop the read, and a matching `Crawl-delay` still

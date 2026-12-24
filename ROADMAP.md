@@ -10,7 +10,7 @@ read before the first request (`CLAUDE.md`, #140). No deliverable larger
 than the 0.5.0 release is recorded. The next release covers what has
 merged since then. The remaining caveats are listed under Later.
 
-Status as of 2026-12-21, `main` @ `5c17eb9`.
+Status as of 2026-12-24.
 
 This file is the hand-written direction: it orders the work. The evidence of
 record is `CHANGELOG.md`, the README and the tests. `WORK_PLAN.md` is the
@@ -24,7 +24,7 @@ Released: **0.5.0** (tag `v0.5.0`, on npm as `@rjwalters/trawl@0.5.0`,
 `robots.txt` is advisory, default pacing is slower, a shared per-origin page
 budget caps volume, and block pages are refused with a cooldown. Everything in
 the table is on `main` and covered by `npm test`, which CI runs on Ubuntu
-(Node 22 and Node 24) and on macOS (Node 24) (`.github/workflows/ci.yml`,
+(Node 22, Node 24 and Node 26) and on macOS (Node 24) (`.github/workflows/ci.yml`,
 #186). Rows marked "unreleased" are in `CHANGELOG.md` `[Unreleased]` and not
 in the npm package.
 
@@ -52,6 +52,8 @@ in the npm package.
 | `trawl login` checks its arguments first, supports `--help`, closes the browser on a failed navigation | done, unreleased | #199 / PR #201 |
 | `--option=value` read by the cURL cookie and User-Agent parsers | done, unreleased | #202 / PR #203 |
 | `trawl mcp --help`; `trawl cookies import` creates profile parents `0700` as `trawl login` does | done, unreleased | #204 / PR #206 |
+| `-f links` and MCP `fetch_links` scope selector lists, direct anchors, Playwright capture/non-CSS selectors and SVG links in document order | done, unreleased | #215 / PR #216, `tests/render.test.mjs` |
+| Linux browser cache lookup follows `XDG_CACHE_HOME` | done, unreleased | #221 / PR #223, `tests/browser.test.mjs` |
 | Shared test helpers (browser skip guard, `runBin`, `assertNoValue`), one subprocess contract, cross-process budget-lock test | done | #115 / PR #121, #207, #209, `tests/helpers.mjs` |
 
 Marketing closed its 0.5.0 adoption task for the screenshot script and
@@ -62,15 +64,15 @@ holds), which is not work. There are no open pull requests.
 
 ## Now
 
-Nothing is in flight. Every issue filed since 0.5.0 (#164 to #209) is closed:
+Nothing is in flight. Every issue filed since 0.5.0 (#164 to #221) is closed:
 #180 as not planned, the rest with their work on `main`.
 
 ## Next
 
 - **Release what is on `main`.** `[Unreleased]` holds two `Changed` entries
-  (#164, #185) and four `Fixed` entries (#193, #199, #202, #204), and the
-  `PATH` binary does not reflect any of them until a release is installed
-  (`CLAUDE.md`). After the operator merges the release PR, tag its merge
+  (#164, #185) and six `Fixed` entries (#193, #199, #202, #204, #215, #221),
+  and the `PATH` binary does not reflect any of them until a release is
+  installed (`CLAUDE.md`). After the operator merges the release PR, tag its merge
   commit, push the tag and publish the GitHub Release for that tag. Publishing
   the Release starts the npm workflow. The owner approves deployment to the
   protected `npm-publish` environment on every automated release. Verify that
