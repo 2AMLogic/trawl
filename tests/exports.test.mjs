@@ -13,9 +13,13 @@ import {
 	ClickError,
 	CooldownError,
 	CookieParseError,
+	detectChallenge,
 	filterCookies,
+	FORMATS,
 	parseCookies,
 	render,
+	ScrollError,
+	WAIT_UNTIL,
 } from "@rjwalters/trawl";
 
 const SENTINEL = "SENTINEL-s3cr3t-VALUE";
@@ -110,13 +114,25 @@ test("includeAuth is what keeps the sign-in cookie a library caller came for", (
 
 test("the existing exports keep working", () => {
 	assert.equal(typeof render, "function");
-	for (const Err of [AuthWallError, BlockedError, BudgetError, BudgetUnavailableError, ClickError, CooldownError]) {
+	assert.equal(typeof detectChallenge, "function");
+	assert.deepEqual(FORMATS, ["text", "html", "links", "title", "markdown"]);
+	assert.deepEqual(WAIT_UNTIL, ["load", "domcontentloaded", "networkidle"]);
+	for (const Err of [
+		AuthWallError,
+		BlockedError,
+		BudgetError,
+		BudgetUnavailableError,
+		ClickError,
+		CooldownError,
+		ScrollError,
+	]) {
 		assert.equal(typeof Err, "function");
 		assert.ok(Err.prototype instanceof Error);
 	}
 	assert.equal(new AuthWallError([]).name, "AuthWallError");
 	assert.equal(new BlockedError([], {}).name, "BlockedError");
 	assert.equal(new ClickError("boom", {}).name, "ClickError");
+	assert.equal(new ScrollError("boom", { step: 1, selector: "bottom" }).name, "ScrollError");
 });
 
 test("the budget errors are importable and distinguishable", () => {

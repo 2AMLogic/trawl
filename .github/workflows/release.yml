@@ -34,6 +34,6 @@ jobs:
         with:
           # npm >= 11 (bundled with Node 24) speaks trusted publishing
           # natively — no NODE_AUTH_TOKEN is set by design.
-          node-version: "24.22.1"
+          node-version: "24.24.0"
           registry-url: https://registry.npmjs.org
       - run: npm publish --provenance --access public
