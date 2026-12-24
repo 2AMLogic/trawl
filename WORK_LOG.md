@@ -9,6 +9,11 @@ Maintained by the Loom Guide role; entries are appended automatically.
 
 ## Entries
 
+### 2026-12-24
+
+- **PR #227**: chore: release 0.6.0
+- **PR #226**: chore: pre-release dependency, CI, docs, and tooling updates
+
 ### 2026-12-23
 
 - **PR #220**: chore: drop dependency install from the release publish job
