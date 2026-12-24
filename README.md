@@ -720,8 +720,9 @@ to cancel it. Both tools also take the CLI's scrolling: `scroll` is an ordered
 list of `"bottom"` / CSS-selector steps and `max_scrolls` caps it at 3 by
 default — scrolling stays inside the one page load, and the result carries
 `_meta.scrollsPerformed` alongside the text. Results longer than 100,000 characters are
-truncated with a notice saying so; set `TRAWL_MCP_MAX_CHARS` to change the
-budget. A failed fetch comes back as a tool error — the server keeps serving.
+truncated with a notice saying so (a link list is cut after the last whole
+link, and the notice counts the links returned); set `TRAWL_MCP_MAX_CHARS` to
+change the budget. A failed fetch comes back as a tool error — the server keeps serving.
 Tool calls are paced per origin with the default 3000 ms floor and count
 against the same per-origin page budgets (60/rolling hour, 200/rolling day)
 as the CLI and library, shared through the same state directory

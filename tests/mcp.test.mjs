@@ -540,6 +540,151 @@ test("a body over budget comes back truncated, not cut silently", async () => {
 	assert.match(text(result), /truncated to 20 of 500 characters/);
 });
 
+// A `fetch_links` stub built the way `render()` builds its result: `body` is
+// the records joined, and the records come back beside it.
+function stubLinks(links) {
+	const body = links.join("\n");
+	return async (url) => ({ body, links, status: 200, url });
+}
+
+// What a truncated result kept: everything before the blank line that sets
+// it apart from the notice.
+const keptOf = (out) => out.slice(0, out.indexOf("\n\n[trawl:"));
+
+const budget = (chars) => ({ TRAWL_MCP_MAX_CHARS: String(chars) });
+
+// The notice's two counts, matched across wherever its text happens to wrap.
+const truncatedTo = (chars, of, returned, links) =>
+	new RegExp(
+		`truncated to ${chars} of ${of} characters,\\s+returning ${returned} of ${links} links\\.`,
+	);
+
+const LINKS = [
+	"https://example.com/a\tA",
+	"https://example.com/reports/2026/q1\tQ1 report",
+	"https://example.com/c\tC",
+];
+
+test("a long link list is cut after a whole link, and the notice counts links", async () => {
+	// Room for the first link and the start of the second's URL, where a cut
+	// at the limit left `https://example.com/repo` — an address that was
+	// never on the page.
+	const result = await callTool(
+		"fetch_links",
+		{ url: "https://example.com" },
+		{ render: stubLinks(LINKS), env: budget(LINKS[0].length + 10) },
+	);
+	const out = text(result);
+	const full = LINKS.join("\n");
+	assert.equal(result.isError, undefined);
+	// Every line kept is a line of the full output, and the cut is a record
+	// boundary: the first link, whole, and nothing of the second.
+	assert.equal(keptOf(out), LINKS[0]);
+	assert.ok(full.startsWith(keptOf(out)));
+	assert.match(out, truncatedTo(LINKS[0].length, full.length, 1, 3));
+	assert.match(out, /TRAWL_MCP_MAX_CHARS/);
+	assert.doesNotMatch(out, /fetch_links/);
+});
+
+test("a link whose text wraps counts once and comes back whole or not at all", async () => {
+	const links = [
+		"https://example.com/a\tFirst line\nsecond line of the same link",
+		"https://example.com/b\tB",
+		"https://example.com/c\tC",
+	];
+
+	// Room for two links and the start of the third: two links, though the
+	// kept text runs to three lines.
+	const some = await callTool(
+		"fetch_links",
+		{ url: "u" },
+		{
+			render: stubLinks(links),
+			env: budget(links[0].length + 1 + links[1].length + 5),
+		},
+	);
+	assert.equal(keptOf(text(some)), `${links[0]}\n${links[1]}`);
+	assert.match(text(some), /returning 2 of 3 links/);
+
+	// Not even the first link fits: the notice, and no part of any link.
+	const none = await callTool(
+		"fetch_links",
+		{ url: "u" },
+		{ render: stubLinks(links), env: budget(links[0].length - 1) },
+	);
+	assert.match(
+		text(none),
+		/^\[trawl: output truncated to 0 of \d+ characters,\s+returning 0 of 3 links\./,
+	);
+	assert.doesNotMatch(text(none), /example\.com/);
+});
+
+test("fetch_page with format links gets the same whole-link cut", async () => {
+	const result = await callTool(
+		"fetch_page",
+		{ url: "https://example.com", format: "links" },
+		{ render: stubLinks(LINKS), env: budget(LINKS[0].length + 10) },
+	);
+	assert.equal(keptOf(text(result)), LINKS[0]);
+	assert.match(text(result), /returning 1 of 3 links/);
+	assert.doesNotMatch(text(result), /fetch_links/);
+});
+
+test("a link list that arrived without its records is cut after a whole line", async () => {
+	const result = await callTool(
+		"fetch_links",
+		{ url: "u" },
+		{
+			render: stubRender(LINKS.join("\n")),
+			env: budget(LINKS[0].length + 10),
+		},
+	);
+	assert.equal(keptOf(text(result)), LINKS[0]);
+	assert.match(text(result), /returning 1 of 3 links/);
+});
+
+test("truncated page text never ends in half a surrogate pair", async () => {
+	const over = (body, chars) =>
+		callTool(
+			"fetch_page",
+			{ url: "u" },
+			{ render: stubRender(body), env: budget(chars) },
+		);
+
+	// The limit lands between the two halves of an emoji, and on a low half
+	// that had no high half to begin with.
+	for (const body of ["ab\u{1F600}cd", "ab\uDE00cd"]) {
+		const out = text(await over(body, 3));
+		assert.ok(
+			out.startsWith(`ab\n\n[trawl: output truncated to 2 of ${body.length} characters.`),
+		);
+	}
+
+	// A pair that fits is kept whole.
+	assert.ok(text(await over("ab\u{1F600}cd", 4)).startsWith("ab\u{1F600}\n\n"));
+});
+
+test("output within the budget comes back as is, from both tools", async () => {
+	const links = [
+		"https://example.com/a\tFirst line\nsecond line",
+		"https://example.com/b\tB",
+	];
+	const body = links.join("\n");
+	const cases = [
+		["fetch_links", {}, stubLinks(links)],
+		["fetch_page", { format: "links" }, stubLinks(links)],
+		["fetch_page", {}, stubRender(body)],
+	];
+	for (const [name, args, render] of cases) {
+		const result = await callTool(
+			name,
+			{ url: "u", ...args },
+			{ render, env: budget(body.length) },
+		);
+		assert.equal(text(result), body, name);
+	}
+});
+
 // --- error translation ------------------------------------------------------
 
 test("a render failure becomes a tool error, not a throw", async () => {

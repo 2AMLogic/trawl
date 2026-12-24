@@ -207,6 +207,30 @@ test("returns the link a --selector matches directly for --format links", opts, 
 	assert.equal(body, link("solo", "Solo link"));
 });
 
+test("returns the link records beside the body, for --format links only", opts, async () => {
+	const { body, links } = await render(linksUrl(), { format: "links" });
+	assert.deepEqual(links, [
+		link("nav", "Nav link"),
+		link("main", "Main link"),
+		link("footer", "Footer link"),
+		link("solo", "Solo link"),
+	]);
+	assert.equal(links.join("\n"), body);
+
+	// A link whose text runs over several lines is still one record.
+	const url = fixtureUrl(
+		`<!doctype html><base href="https://example.com/">
+		 <a href="/wrap"><div>First</div><div>Second</div></a>`,
+		"wrapped-link.html",
+	);
+	const wrapped = await render(url, { format: "links" });
+	assert.deepEqual(wrapped.links, ["https://example.com/wrap\tFirst\nSecond"]);
+	assert.equal(wrapped.body, wrapped.links.join("\n"));
+
+	const titled = await render(url, { format: "title" });
+	assert.equal("links" in titled, false);
+});
+
 test("lists scoped links beside a form with a field named matches", opts, async () => {
 	const url = fixtureUrl(
 		`<base href="https://example.com/">

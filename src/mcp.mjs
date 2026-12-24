@@ -39,15 +39,63 @@ export function maxChars(env = process.env) {
 	return Math.floor(n);
 }
 
+// The kept part, a blank line, then the notice — or the notice alone when
+// nothing fit.
+function withNotice(kept, notice) {
+	return kept ? `${kept}\n\n${notice}` : notice;
+}
+
+// Page text. The budget counts code units, so the cut can land inside a
+// surrogate pair and leave half a character at the end of the result.
 export function truncate(body, limit) {
 	if (body.length <= limit) return body;
-	return [
-		body.slice(0, limit),
-		"",
-		`[trawl: output truncated to ${limit} of ${body.length} characters.`,
-		"Raise the budget with TRAWL_MCP_MAX_CHARS, narrow the page with the",
-		"`selector` argument, or use `fetch_links` to crawl without page bodies.]",
-	].join("\n");
+	let kept = limit;
+	const last = body.charCodeAt(limit - 1);
+	if (last >= 0xd800 && last <= 0xdfff) {
+		// A low half is whole only with its high half just before it, inside
+		// the kept text; a high half's low half is past the cut.
+		const prev = body.charCodeAt(limit - 2);
+		if (!(last >= 0xdc00 && prev >= 0xd800 && prev <= 0xdbff)) kept -= 1;
+	}
+	return withNotice(
+		body.slice(0, kept),
+		[
+			`[trawl: output truncated to ${kept} of ${body.length} characters.`,
+			"Raise the budget with TRAWL_MCP_MAX_CHARS, narrow the page with the",
+			"`selector` argument, or use `fetch_links` to crawl without page bodies.]",
+		].join("\n"),
+	);
+}
+
+// Link output (`fetch_links`, or `fetch_page` with `format: "links"`): a list
+// of records, `href<TAB>text` one per link. A cut at a fixed position can
+// take the end off a URL and leave one that still looks whole but was never
+// on the page, so the list is cut after the last record that fits whole, and
+// the notice counts links so the caller knows what it is missing.
+//
+// `records` are the ones `render()` joined into the body, and they know a
+// link whose text wraps onto further lines. Without them the body's own lines
+// stand in, and count such a link once per line. The advice fits either tool:
+// each takes a `selector`, and `fetch_links` would return the same list.
+export function truncateLinks(body, limit, records) {
+	if (body.length <= limit) return body;
+	const links = Array.isArray(records) ? records : body.split("\n");
+	let end = 0;
+	let returned = 0;
+	for (const link of links) {
+		const next = end + (returned > 0 ? 1 : 0) + link.length;
+		if (next > limit) break;
+		end = next;
+		returned += 1;
+	}
+	return withNotice(
+		body.slice(0, end),
+		[
+			`[trawl: output truncated to ${end} of ${body.length} characters,`,
+			`returning ${returned} of ${links.length} links. Raise the budget with`,
+			"TRAWL_MCP_MAX_CHARS, or narrow the page with the `selector` argument.]",
+		].join("\n"),
+	);
 }
 
 // Load controls. `render()` has always accepted `waitUntil`, `settle` and
@@ -360,8 +408,14 @@ export async function callTool(name, args = {}, deps = {}) {
 		const limit = maxChars(env);
 		const { url, options } = renderOptionsFor(name, args);
 		const result = await doRender(url, options);
+		// Link output is cut at its records; everything else is page text.
+		const body = result.body ?? "";
+		const cut =
+			options.format === "links"
+				? truncateLinks(body, limit, result.links)
+				: truncate(body, limit);
 		return {
-			content: [{ type: "text", text: truncate(result.body ?? "", limit) }],
+			content: [{ type: "text", text: cut }],
 			// How many scroll steps ran, alongside the text — the text itself
 			// stays exactly the extracted content. It lives in `_meta`, the
 			// spec's designated extension point: a bare top-level key is no
