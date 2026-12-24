@@ -5,7 +5,15 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.6.0] - 2026-12-24
+
+Loopback origins (`localhost`, `127.0.0.0/8`, `[::1]`) are now exempt from
+the page budget and the 3,000 ms default pacing floor, and `robots.txt`
+rule matching normalises percent-encoding per RFC 9309 §2.2.2. Scoped link
+extraction (`-f links`, MCP `fetch_links`) now handles selector lists,
+direct anchor matches and Playwright capture selectors in document order,
+the Linux browser lookup follows `XDG_CACHE_HOME`, and the CLI validates
+load, `login`, `mcp` and cURL `--option=value` flags up front.
 
 ### Changed
 
@@ -595,6 +603,7 @@ instead of an empty `<div id="root">`.
   The installed command is `trawl` either way — the scope affects the package
   name, not the binary.
 
+[0.6.0]: https://github.com/2AMLogic/trawl/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/2AMLogic/trawl/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/2AMLogic/trawl/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/2AMLogic/trawl/compare/v0.2.0...v0.3.0
