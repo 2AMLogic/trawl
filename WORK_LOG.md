@@ -9,6 +9,13 @@ Maintained by the Loom Guide role; entries are appended automatically.
 
 ## Entries
 
+### 2026-12-25
+
+- **PR #238**: refactor: remove the test-only isLaunchableBrowser and budget record wrappers
+- **PR #236**: feat(mcp): report the HTTP status, the final URL and a downgraded wait
+- **Issue #234** (closed): Remove two test-only wrappers: isLaunchableBrowser and the budget store's record()
+- **Issue #232** (closed): MCP: report the HTTP status, final URL and wait downgrade, so an error page does not look like content
+
 ### 2026-12-24
 
 - **PR #230**: fix(mcp): cut a truncated link list after a whole link
