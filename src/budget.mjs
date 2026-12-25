@@ -48,18 +48,14 @@ import path from "node:path";
 import { formatDuration } from "./cooldown.mjs";
 import {
 	ABSENT,
-	STORE_LOCK_TIMEOUT_MS as DEFAULT_LOCK_TIMEOUT_MS,
-	STORE_STALE_LOCK_MS as STALE_LOCK_MS,
+	STORE_LOCK_TIMEOUT_MS,
+	STORE_STALE_LOCK_MS,
 	acquireStateLock,
 	defaultStateDir,
 	stateFilesFor,
 	unavailableReason,
 	writeJsonAtomic,
 } from "./state.mjs";
-
-// The shared short-lock bounds (src/state.mjs), re-exported under the names
-// this module has always used.
-export { DEFAULT_LOCK_TIMEOUT_MS, STALE_LOCK_MS };
 
 // The starting policy for review: 60 renders per rolling hour, 200 per
 // rolling day, per requested origin.
@@ -159,8 +155,8 @@ export function createBudgetStore({
 	isAlive,
 	pid,
 	host,
-	lockTimeoutMs = DEFAULT_LOCK_TIMEOUT_MS,
-	staleLockMs = STALE_LOCK_MS,
+	lockTimeoutMs = STORE_LOCK_TIMEOUT_MS,
+	staleLockMs = STORE_STALE_LOCK_MS,
 } = {}) {
 	const dir = path.join(stateDir, "budget");
 

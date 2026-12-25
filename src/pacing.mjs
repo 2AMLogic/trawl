@@ -39,15 +39,10 @@ import {
 	createFileLock,
 	defaultIsAlive,
 	defaultStateDir,
-	originDigest,
 	realSleep,
 	stateFilesFor,
 	writeJsonAtomic,
 } from "./state.mjs";
-
-// Re-exported: the state directory and file naming are shared with
-// src/cooldown.mjs through src/state.mjs.
-export { defaultStateDir, originDigest };
 
 // The documented floor between two requests to one origin when robots.txt
 // asks for nothing (or for less), and the positive jitter added to that
