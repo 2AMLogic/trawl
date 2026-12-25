@@ -11,6 +11,12 @@ Maintained by the Loom Guide role; entries are appended automatically.
 
 ### 2026-12-25
 
+- **PR #243**: feat: cancel a render with an AbortSignal; stop MCP calls on cancel or disconnect
+- **PR #242**: refactor: remove the state.mjs pass-through exports from budget, cooldown and pacing
+- **PR #241**: refactor: share one option parser between trawl login and cookies import
+- **Issue #233** (closed): MCP: stop the render and close the browser when the client cancels a call or disconnects
+- **Issue #240** (closed): Remove the state.mjs pass-through exports from budget, cooldown and pacing
+- **Issue #237** (closed): Share one option parser between trawl login and trawl cookies import
 - **PR #238**: refactor: remove the test-only isLaunchableBrowser and budget record wrappers
 - **PR #236**: feat(mcp): report the HTTP status, the final URL and a downgraded wait
 - **Issue #234** (closed): Remove two test-only wrappers: isLaunchableBrowser and the budget store's record()
