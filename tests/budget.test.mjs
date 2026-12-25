@@ -390,7 +390,7 @@ const s = createBudgetStore({
 if (!holder) waitForRelease();
 let outcome = ${ADMITTED};
 try {
-	await s[process.env.METHOD](process.env.ORIGIN);
+	await s.reserve(process.env.ORIGIN, { enforce: process.env.ENFORCE === "1" });
 } catch (err) {
 	if (!(err instanceof BudgetError && err.window === "hourly")) throw err;
 	outcome = ${REFUSED};
@@ -465,7 +465,7 @@ async function runChildren(env) {
 	}
 }
 
-async function contend(method, seeded) {
+async function contend(enforce, seeded) {
 	const dir = freshDir();
 	const s = store(dir, { now: Date.now });
 	seed(s, ORIGIN, Array.from({ length: seeded }, (_, i) => 1000 * i), Date.now());
@@ -473,7 +473,7 @@ async function contend(method, seeded) {
 	const codes = await runChildren({
 		STATE_DIR: dir,
 		ORIGIN,
-		METHOD: method,
+		ENFORCE: enforce ? "1" : "0",
 		LOCK_PATH: lockPath,
 	});
 	assert.equal(codes[0], ADMITTED, "the lock holder was admitted");
@@ -482,7 +482,7 @@ async function contend(method, seeded) {
 
 test("concurrent processes with two slots left admit exactly two and refuse the rest", async () => {
 	const SLOTS_LEFT = 2;
-	const { codes, s } = await contend("reserve", HOURLY_BUDGET - SLOTS_LEFT);
+	const { codes, s } = await contend(true, HOURLY_BUDGET - SLOTS_LEFT);
 	const count = (code) => codes.filter((value) => value === code).length;
 	assert.equal(count(ADMITTED), SLOTS_LEFT, "admissions");
 	assert.equal(count(REFUSED), CHILDREN - SLOTS_LEFT, "refusals");
@@ -498,13 +498,13 @@ test("concurrent processes with two slots left admit exactly two and refuse the 
 });
 
 test("concurrent processes recording past the cap lose no update", async () => {
-	// Seeded at the hourly cap — past what `reserve` refuses — and far enough
-	// below the day cap that the retention bound prunes nothing, so every
-	// child must get in and every timestamp must survive.
-	const { codes, s } = await contend("record", HOURLY_BUDGET);
+	// Seeded at the hourly cap — past what an enforced `reserve` refuses —
+	// and far enough below the day cap that the retention bound prunes
+	// nothing, so every child must get in and every timestamp must survive.
+	const { codes, s } = await contend(false, HOURLY_BUDGET);
 	assert.ok(
 		codes.every((code) => code === ADMITTED),
-		`a record() was refused: ${JSON.stringify(codes)}`,
+		`an attempt was refused: ${JSON.stringify(codes)}`,
 	);
 	assert.equal(readAttempts(s, ORIGIN).length, HOURLY_BUDGET + CHILDREN);
 	assert.deepEqual(readdirSync(s.dir), [path.basename(s.statePathFor(ORIGIN))]);
@@ -519,7 +519,7 @@ test("retained history stays bounded: nothing older than a day, at most the day 
 	// The override keeps admitting well past both caps.
 	let lastPrunedAt = 0;
 	for (let i = 0; i < 250; i++) {
-		await s.record(ORIGIN);
+		await s.reserve(ORIGIN, { enforce: false });
 		lastPrunedAt = c.t;
 		c.advance(10 * 60 * 1000);
 	}
@@ -531,7 +531,7 @@ test("retained history stays bounded: nothing older than a day, at most the day 
 	);
 });
 
-test("record() (the ignoreBudget path) keeps counting past an exhausted budget", async () => {
+test("reserve({ enforce: false }) (the ignoreBudget path) keeps counting past an exhausted budget", async () => {
 	const dir = freshDir();
 	const c = clock();
 	const s = store(dir, c);
@@ -539,7 +539,7 @@ test("record() (the ignoreBudget path) keeps counting past an exhausted budget",
 		await s.reserve(ORIGIN);
 		c.advance(1000);
 	}
-	await s.record(ORIGIN);
+	await s.reserve(ORIGIN, { enforce: false });
 	const attempts = readAttempts(s, ORIGIN);
 	assert.equal(attempts.length, HOURLY_BUDGET + 1);
 	assert.equal(attempts[attempts.length - 1], c.t);

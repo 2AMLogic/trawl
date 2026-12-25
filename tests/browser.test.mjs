@@ -24,7 +24,6 @@ import {
 	findCachedFullChromium,
 	findCachedShell,
 	isHeadlessShell,
-	isLaunchableBrowser,
 	launchableBrowser,
 	markerIgnoredReason,
 	NoBrowserError,
@@ -355,7 +354,7 @@ test("a recorded profile browser round-trips", (t) => {
 	assert.equal(profileBrowser(profile), exe);
 });
 
-test("isLaunchableBrowser accepts real Chrome/Chromium binary names", (t) => {
+test("launchableBrowser accepts real Chrome/Chromium binary names", (t) => {
 	const dir = tempHome(t);
 	for (const name of [
 		"Google Chrome",
@@ -366,7 +365,7 @@ test("isLaunchableBrowser accepts real Chrome/Chromium binary names", (t) => {
 		"google-chrome-stable",
 		"chrome-headless-shell",
 	]) {
-		assert.equal(isLaunchableBrowser(fakeBrowser(dir, name)), true, name);
+		assert.notEqual(launchableBrowser(fakeBrowser(dir, name)), null, name);
 	}
 });
 
