@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **MCP results report the HTTP status, the final URL and a downgraded wait
+  (#232).** The renderer always returned all three; the MCP layer dropped
+  them, so a `404` or `500` page, a `429` or `503` served while trawl put the
+  origin on a cooldown, a page reached by redirect, and a page read after the
+  `networkidle` wait timed out all came back looking like an ordinary page.
+  `fetch_page` and `fetch_links` now return `status`, `finalUrl` and
+  `waitUntilFallback` in `_meta` on every successful result, beside
+  `scrollsPerformed`. When the status is 400 or higher, the final URL differs
+  from the requested one (ignoring URL spelling and the fragment), or the
+  wait was downgraded, a second text item after the page text says so, for
+  the clients that never show `_meta` to the model. The page text is
+  unchanged and still first; an error page is still returned as content and
+  never as a tool error; the notice is not cut by `TRAWL_MCP_MAX_CHARS`; a
+  plain page returns a single content item, as before.
+
 ### Fixed
 
 - **A truncated MCP link list is cut after a whole link (#229).** When the
