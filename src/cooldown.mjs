@@ -42,18 +42,14 @@ import { mkdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import {
 	ABSENT,
-	STORE_LOCK_TIMEOUT_MS as DEFAULT_LOCK_TIMEOUT_MS,
-	STORE_STALE_LOCK_MS as STALE_LOCK_MS,
+	STORE_LOCK_TIMEOUT_MS,
+	STORE_STALE_LOCK_MS,
 	acquireStateLock,
 	defaultStateDir,
 	stateFilesFor,
 	unavailableReason,
 	writeJsonAtomic,
 } from "./state.mjs";
-
-// The shared short-lock bounds (src/state.mjs), re-exported under the names
-// this module has always used.
-export { DEFAULT_LOCK_TIMEOUT_MS, STALE_LOCK_MS };
 
 export const COOLDOWN_STATUSES = new Set([403, 429, 503]);
 
@@ -271,8 +267,8 @@ export function createCooldownStore({
 	stateDir = defaultStateDir(),
 	now = Date.now,
 	warn = (message) => process.stderr.write(`trawl: ${message}\n`),
-	lockTimeoutMs = DEFAULT_LOCK_TIMEOUT_MS,
-	staleLockMs = STALE_LOCK_MS,
+	lockTimeoutMs = STORE_LOCK_TIMEOUT_MS,
+	staleLockMs = STORE_STALE_LOCK_MS,
 	sleep,
 	isAlive,
 	pid,

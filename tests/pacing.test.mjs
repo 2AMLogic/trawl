@@ -24,12 +24,11 @@ import {
 	PacingError,
 	computeWaitMs,
 	createPacer,
-	defaultStateDir,
-	originDigest,
 	parseState,
 	validateMinInterval,
 } from "../src/pacing.mjs";
 import { MAX_CRAWL_DELAY_MS } from "../src/robots.mjs";
+import { defaultStateDir, originDigest } from "../src/state.mjs";
 
 const ORIGIN = "https://example.test";
 const PACING_URL = new URL("../src/pacing.mjs", import.meta.url).href;
