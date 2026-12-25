@@ -13,6 +13,8 @@
 // means a complete disallow. A robots.txt that *was* retrieved but does not
 // parse is treated as allowing everything.
 
+import { throwIfAborted } from "./abort.mjs";
+
 // Cap for the robots.txt fetch itself, so a hanging robots.txt cannot
 // dominate an invocation that has a much larger page timeout.
 export const ROBOTS_TIMEOUT_MS = 10000;
@@ -358,6 +360,11 @@ export function safeErrorCode(err) {
 // is never mistaken for an unreachable robots.txt; an error the gate throws
 // before starting (e.g. pacing lock contention) propagates as-is rather than
 // being reported as a network failure.
+//
+// `signal` is the caller's cancel. It ends the fetch too, but it is not the
+// robots timeout: it rejects with AbortError and never becomes an
+// "unreachable" verdict, which advisory mode would step over on its way to
+// requesting the page.
 export async function checkRobotsAllowed(url, options = {}) {
 	const {
 		userAgent,
@@ -365,6 +372,7 @@ export async function checkRobotsAllowed(url, options = {}) {
 		fetch: fetchImpl = globalThis.fetch,
 		gate = (start) => start(),
 		cookie,
+		signal,
 	} = options;
 
 	let target;
@@ -390,6 +398,7 @@ export async function checkRobotsAllowed(url, options = {}) {
 	const denied = (verdict) => (crossOrigin ? { ...verdict, crossOriginRedirect: true } : verdict);
 	const timedOut = () => unreachable(robotsUrl, { kind: "timeout", timeout });
 	const start = () => {
+		throwIfAborted(signal);
 		started = true;
 		timer = setTimeout(() => controller.abort(), timeout);
 		const headers = userAgent ? { "User-Agent": userAgent } : {};
@@ -397,7 +406,9 @@ export async function checkRobotsAllowed(url, options = {}) {
 		return fetchImpl(robotsUrl, {
 			headers,
 			redirect: "follow",
-			signal: controller.signal,
+			signal: signal
+				? AbortSignal.any([controller.signal, signal])
+				: controller.signal,
 		});
 	};
 
@@ -407,6 +418,7 @@ export async function checkRobotsAllowed(url, options = {}) {
 		try {
 			response = await gate(start);
 		} catch (err) {
+			throwIfAborted(signal);
 			if (!started) throw err;
 			if (controller.signal.aborted) return timedOut();
 			return unreachable(robotsUrl, {
@@ -433,6 +445,7 @@ export async function checkRobotsAllowed(url, options = {}) {
 		try {
 			text = await response.text();
 		} catch (err) {
+			throwIfAborted(signal);
 			if (controller.signal.aborted) return denied(timedOut());
 			return denied(
 				unreachable(robotsUrl, {

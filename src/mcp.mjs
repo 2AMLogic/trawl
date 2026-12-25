@@ -171,8 +171,8 @@ export { WAIT_UNTIL };
 
 // One bound for both millisecond controls, in the spirit of
 // `ROBOTS_TIMEOUT_MS`'s "one fixed, sane budget": an agent that can ask a
-// stdio server for an arbitrarily long wait can hang the session, and there is
-// no way to cancel a call in flight.
+// stdio server for an arbitrarily long wait can hang the session. A client can
+// cancel a call in flight, but not every client or agent does.
 export const MAX_WAIT_MS = 600000;
 
 // Defined once and spread into both tools. A hand-copied second definition is
@@ -212,7 +212,7 @@ const LOAD_CONTROL_PROPERTIES = {
 		description:
 			`Navigation timeout in milliseconds, 1 to ${MAX_WAIT_MS}. Defaults ` +
 			"to 30000. 0 is rejected rather than read as Playwright's \"no " +
-			"timeout\", which would hang this call with no way to cancel it.",
+			"timeout\", which could hang this call until it is cancelled.",
 	},
 };
 
@@ -456,7 +456,7 @@ export function renderOptionsFor(name, args = {}) {
 
 // A single bad call must not take down the stdio server for the rest of the
 // session, so every failure below comes back as a tool-level error result
-// rather than a thrown exception.
+// rather than a thrown exception. `deps.signal` cancels the render.
 export async function callTool(name, args = {}, deps = {}) {
 	const doRender = deps.render ?? render;
 	const env = deps.env ?? process.env;
@@ -464,7 +464,10 @@ export async function callTool(name, args = {}, deps = {}) {
 	try {
 		const limit = maxChars(env);
 		const { url, options } = renderOptionsFor(name, args);
-		const result = await doRender(url, options);
+		const result = await doRender(url, {
+			...options,
+			...(deps.signal && { signal: deps.signal }),
+		});
 		// Link output is cut at its records; everything else is page text.
 		const body = result.body ?? "";
 		const cut =
@@ -510,7 +513,9 @@ export async function callTool(name, args = {}, deps = {}) {
 	}
 }
 
-export async function createServer() {
+// `inflight`, when given, holds the promise of every call still running, so a
+// shutdown can wait for them. `render` and `env` go to `callTool`.
+export async function createServer({ inflight, render, env } = {}) {
 	// Imported lazily so the CLI's URL path never pays to load the SDK.
 	const { Server } = await import("@modelcontextprotocol/sdk/server/index.js");
 	const { CallToolRequestSchema, ListToolsRequestSchema } = await import(
@@ -531,11 +536,41 @@ export async function createServer() {
 	server.setRequestHandler(ListToolsRequestSchema, async () => ({
 		tools: TOOLS,
 	}));
-	server.setRequestHandler(CallToolRequestSchema, async (request) =>
-		callTool(request.params.name, request.params.arguments ?? {}),
-	);
+	// `extra.signal` aborts on the client's `notifications/cancelled` and when
+	// the server closes; the SDK then sends no response.
+	server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
+		const call = callTool(request.params.name, request.params.arguments ?? {}, {
+			signal: extra.signal,
+			render,
+			env,
+		});
+		inflight?.add(call);
+		try {
+			return await call;
+		} finally {
+			inflight?.delete(call);
+		}
+	});
 
 	return server;
+}
+
+// How long a shutdown waits for cancelled renders to close their browsers.
+export const SHUTDOWN_GRACE_MS = 10000;
+
+// Resolves true once every call in `inflight` has finished, false if
+// `graceMs` passes first.
+export async function drain(inflight, graceMs = SHUTDOWN_GRACE_MS) {
+	let timer;
+	const late = new Promise((resolve) => {
+		timer = setTimeout(resolve, graceMs, false);
+	});
+	const done = Promise.allSettled(inflight).then(() => true);
+	try {
+		return await Promise.race([done, late]);
+	} finally {
+		clearTimeout(timer);
+	}
 }
 
 export async function runMcpServer(argv = []) {
@@ -546,7 +581,8 @@ export async function runMcpServer(argv = []) {
 	const { StdioServerTransport } = await import(
 		"@modelcontextprotocol/sdk/server/stdio.js"
 	);
-	const server = await createServer();
+	const inflight = new Set();
+	const server = await createServer({ inflight });
 	await server.connect(new StdioServerTransport());
 
 	// Stay up until the client hangs up or we're killed. The SDK's stdio
@@ -557,6 +593,10 @@ export async function runMcpServer(argv = []) {
 		process.stdin.once("end", resolve);
 		process.stdin.once("close", resolve);
 	});
+	// Closing aborts the signal of every call in flight, but does not wait for
+	// them to close their browsers; wait here, and no longer than the grace
+	// period. Exiting is the backstop: Playwright kills its browsers on exit.
 	await server.close().catch(() => {});
+	if (!(await drain(inflight))) process.exit(0);
 	return 0;
 }

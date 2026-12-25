@@ -27,6 +27,8 @@ import {
 } from "node:fs";
 import { homedir, hostname } from "node:os";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { throwIfAborted } from "./abort.mjs";
 
 // A lock file whose owner record cannot be parsed (a crash between create and
 // write) is presumed abandoned once it is this old.
@@ -149,13 +151,20 @@ export function defaultIsAlive(pid) {
 	}
 }
 
-export const realSleep = (ms) =>
-	new Promise((resolve) => setTimeout(resolve, ms));
+// With a `signal`, an abort ends the sleep at once (rejecting with AbortError)
+// and clears the timer, so a cancelled wait never keeps the process alive.
+export const realSleep = (ms, signal) =>
+	delay(ms, undefined, { signal }).catch((err) => {
+		throwIfAborted(signal);
+		throw err;
+	});
 
 // An exclusive, interprocess lock on `lockPath` (created with O_EXCL). The
 // directory must already exist. `acquire()` resolves to a release function,
 // throws LockTimeoutError once `timeoutMs` has passed waiting for another
 // holder, and rethrows any other I/O error for the caller to classify.
+// `acquire(signal)` stops queueing, with AbortError, within one poll of an
+// abort, leaving the holder's lock as it was.
 //
 // A lock is evicted as stale when its owner is a dead PID on this host, or
 // when it is older than `staleMs` (a live PID that old has been reused; on
@@ -243,10 +252,11 @@ export function createFileLock({
 		}
 	}
 
-	async function acquire() {
+	async function acquire(signal) {
 		const mine = token();
 		const started = now();
 		for (;;) {
+			throwIfAborted(signal);
 			let fd;
 			try {
 				fd = openSync(lockPath, "wx");
