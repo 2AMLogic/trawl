@@ -644,7 +644,35 @@ function robotsOmitted(args, cookies) {
 	return robotsCookieHeader(cookies, `${target.origin}/robots.txt`).omitted;
 }
 
+// The option loop for `trawl login` and `trawl cookies import`, which each
+// bring their own flag sets; `hint` appends advice to an unknown-option error.
+function parseSubcommandArgs(argv, { command, valued, booleans, hint = () => "" }) {
+	const out = { _: [] };
+	for (let i = 0; i < argv.length; i++) {
+		const arg = argv[i] === "-h" ? "--help" : argv[i];
+		if (!arg.startsWith("-") || arg === "-") {
+			out._.push(arg);
+			continue;
+		}
+		const eq = arg.indexOf("=");
+		const key = eq > -1 ? arg.slice(0, eq) : arg;
+		if (valued.has(key)) {
+			const value = eq > -1 ? arg.slice(eq + 1) : argv[++i];
+			if (value === undefined) throw new Error(`${key} requires a value`);
+			out[key] = value;
+			continue;
+		}
+		if (eq < 0 && booleans.has(arg)) {
+			out[arg] = true;
+			continue;
+		}
+		throw new Error(`Unknown option for ${command}: ${key}${hint(key)}`);
+	}
+	return out;
+}
+
 const LOGIN_VALUED = new Set(["--profile", "--executable-path"]);
+const LOGIN_BOOLEAN = new Set(["--help"]);
 
 function loginOptionHint(key) {
 	if (key === "--cookies") {
@@ -657,28 +685,12 @@ function loginOptionHint(key) {
 }
 
 export function parseLoginArgs(argv) {
-	const out = { _: [] };
-	for (let i = 0; i < argv.length; i++) {
-		const arg = argv[i] === "-h" ? "--help" : argv[i];
-		if (!arg.startsWith("-") || arg === "-") {
-			out._.push(arg);
-			continue;
-		}
-		const eq = arg.indexOf("=");
-		const key = eq > -1 ? arg.slice(0, eq) : arg;
-		if (LOGIN_VALUED.has(key)) {
-			const value = eq > -1 ? arg.slice(eq + 1) : argv[++i];
-			if (value === undefined) throw new Error(`${key} requires a value`);
-			out[key] = value;
-			continue;
-		}
-		if (eq < 0 && arg === "--help") {
-			out[arg] = true;
-			continue;
-		}
-		throw new Error(`Unknown option for trawl login: ${key}${loginOptionHint(key)}`);
-	}
-	return out;
+	return parseSubcommandArgs(argv, {
+		command: "trawl login",
+		valued: LOGIN_VALUED,
+		booleans: LOGIN_BOOLEAN,
+		hint: loginOptionHint,
+	});
 }
 
 // Make sure `profileDir` exists, and is private: it holds a signed-in
@@ -842,35 +854,18 @@ export async function runCookies(argv, deps = {}) {
 	);
 }
 
-// Its own small parser, not parseArgs: the two commands take different flag
-// sets (a fetch's --domain/--allow/--include-auth only work next to
-// --cookies, and --cookies is no import flag).
+// Not parseArgs: a fetch and an import take different flag sets (a fetch's
+// --domain/--allow/--include-auth only work next to --cookies, and --cookies is
+// no import flag).
 const COOKIES_IMPORT_VALUED = new Set(["--profile", "--domain", "--allow", "--executable-path"]);
 const COOKIES_IMPORT_BOOLEAN = new Set(["--include-auth", "--help"]);
 
 export function parseCookiesImportArgs(argv) {
-	const out = { _: [] };
-	for (let i = 0; i < argv.length; i++) {
-		const arg = argv[i] === "-h" ? "--help" : argv[i];
-		if (!arg.startsWith("-") || arg === "-") {
-			out._.push(arg);
-			continue;
-		}
-		const eq = arg.indexOf("=");
-		const key = eq > -1 ? arg.slice(0, eq) : arg;
-		if (COOKIES_IMPORT_VALUED.has(key)) {
-			const value = eq > -1 ? arg.slice(eq + 1) : argv[++i];
-			if (value === undefined) throw new Error(`${key} requires a value`);
-			out[key] = value;
-			continue;
-		}
-		if (eq < 0 && COOKIES_IMPORT_BOOLEAN.has(arg)) {
-			out[arg] = true;
-			continue;
-		}
-		throw new Error(`Unknown option for trawl cookies import: ${key}`);
-	}
-	return out;
+	return parseSubcommandArgs(argv, {
+		command: "trawl cookies import",
+		valued: COOKIES_IMPORT_VALUED,
+		booleans: COOKIES_IMPORT_BOOLEAN,
+	});
 }
 
 // Browser family of a User-Agent string, for the "your cookies came from a
