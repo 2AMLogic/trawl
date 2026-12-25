@@ -33,6 +33,7 @@
 import { mkdirSync, readFileSync } from "node:fs";
 import { hostname } from "node:os";
 import path from "node:path";
+import { AbortError, throwIfAborted } from "./abort.mjs";
 import { MAX_CRAWL_DELAY_MS } from "./robots.mjs";
 import {
 	LockTimeoutError,
@@ -189,12 +190,14 @@ export function createPacer({
 		host,
 	});
 
-	async function acquire() {
+	async function acquire(signal) {
 		if (degraded) return null;
 		try {
 			mkdirSync(dir, { recursive: true });
-			return await lock.acquire();
+			return await lock.acquire(signal);
 		} catch (err) {
+			// A cancelled caller, not an unusable state directory.
+			if (err instanceof AbortError) throw err;
 			if (err instanceof LockTimeoutError) {
 				throw new PacingError(
 					`pacing: gave up after ${lockTimeoutMs}ms waiting for another ` +
@@ -236,11 +239,14 @@ export function createPacer({
 	//                  is recorded or sent and the error propagates. Used to
 	//                  re-check a cooldown another process may have recorded
 	//                  while this one waited (src/cooldown.mjs).
+	//   signal         an abort while queued for the lock or while waiting
+	//                  rejects with AbortError: nothing is recorded or sent,
+	//                  and the lock is released.
 	async function gate(
 		start,
-		{ crawlDelayMs, useStoredDelay = true, admit } = {},
+		{ crawlDelayMs, useStoredDelay = true, admit, signal } = {},
 	) {
-		const releaseLock = await acquire();
+		const releaseLock = await acquire(signal);
 		let promise;
 		try {
 			const disk = degraded ? local : readState();
@@ -274,10 +280,11 @@ export function createPacer({
 				const budget = required - slept;
 				if (wait <= 0 || budget <= 0) break;
 				const step = Math.min(wait, budget);
-				await sleep(step);
+				await sleep(step, signal);
 				slept += step;
 			}
 
+			throwIfAborted(signal);
 			admit?.();
 
 			const state = {

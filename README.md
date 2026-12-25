@@ -681,6 +681,25 @@ a spent budget. Non-`http(s)` URLs never touch the budget, and neither do
 loopback origins (`localhost`, `127.x.x.x`, `[::1]`) — never counted, never
 refused.
 
+Pass `{ signal }`, an `AbortSignal`, to cancel a call:
+
+```js
+const controller = new AbortController();
+const rendering = render("https://example.com", { signal: controller.signal });
+controller.abort(); // rendering rejects with an AbortError
+```
+
+The abort ends whatever the call is waiting for — the pacing lock or delay, a
+`Crawl-delay`, `robots.txt`, navigation, `waitForSelector`, `settle`, a click
+or scroll step — closes the browser, and rejects with an `AbortError`
+(exported; `err.name === "AbortError"`, with the signal's reason as
+`cause`). A browser launch or page setup under way finishes first, and its
+browser is then closed. No request is started after the abort, and a signal
+that has already fired causes no network or browser work. Cancelling refunds
+nothing: a page budget slot already reserved stays counted, and a block seen
+before the abort still starts its cooldown. With `harRedact`, the HAR left
+behind, if any, is redacted.
+
 ### As an MCP server
 
 `trawl mcp` starts a stdio [MCP](https://modelcontextprotocol.io) server, so
@@ -715,8 +734,8 @@ go idle" recipe above is reachable from an agent too: pass
 `{"wait_until": "domcontentloaded", "settle_ms": 2000}` rather than waiting out
 the 30,000 ms default. `settle_ms` and `timeout_ms` are capped at 600,000 ms,
 and `timeout_ms` must be at least 1 — unlike the CLI's `--timeout`, it will not
-take `0` as Playwright's "no timeout", which would hang a tool call with no way
-to cancel it. Both tools also take the CLI's scrolling: `scroll` is an ordered
+take `0` as Playwright's "no timeout", which could hang a tool call until it is
+cancelled. Both tools also take the CLI's scrolling: `scroll` is an ordered
 list of `"bottom"` / CSS-selector steps and `max_scrolls` caps it at 3 by
 default — scrolling stays inside the one page load, and the result carries
 `_meta.scrollsPerformed` alongside the text. Results longer than 100,000 characters are
@@ -729,6 +748,12 @@ as the CLI and library, shared through the same state directory
 (`$TRAWL_STATE_DIR`); an exhausted budget comes back as a tool error naming
 the window. Loopback origins (`localhost`, `127.x.x.x`, `[::1]`) are exempt
 from both, as in every entry point. There is no MCP-level budget override.
+
+Cancelling a tool call (`notifications/cancelled`) stops its render and closes
+its browser, as the library's `signal` does; the cancelled call gets no
+response and the server keeps serving. When the client closes the connection,
+every call in progress is cancelled the same way, and the server exits once
+their browsers have closed, waiting at most 10 seconds.
 
 Every successful result also carries `_meta.status` (the HTTP status of the
 main frame's response), `_meta.finalUrl` (the URL the page ended at, after

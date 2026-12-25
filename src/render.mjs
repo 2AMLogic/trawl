@@ -4,6 +4,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { chromium } from "playwright-core";
 import TurndownService from "turndown";
+import { AbortError, throwIfAborted } from "./abort.mjs";
 import { resolveExecutablePath } from "./browser.mjs";
 import {
 	BudgetError,
@@ -30,7 +31,7 @@ import {
 	crawlDelayMs,
 	robotsDenialMessage,
 } from "./robots.mjs";
-import { defaultStateDir, stateOrigin, isLoopbackOrigin } from "./state.mjs";
+import { defaultStateDir, stateOrigin, isLoopbackOrigin, realSleep } from "./state.mjs";
 
 // The public cookie surface, re-exported so a library caller can build the
 // list `{ cookies: [...] }` wants without a second entry point: the `exports`
@@ -38,8 +39,9 @@ import { defaultStateDir, stateOrigin, isLoopbackOrigin } from "./state.mjs";
 // `cookies.mjs` rather than these four. The budget errors ride along the
 // same way: a library caller needs to tell "the origin is over its page
 // budget" (BudgetError) apart from "the budget state is unusable"
-// (BudgetUnavailableError).
+// (BudgetUnavailableError). AbortError is what a `{ signal }` caller gets.
 export {
+	AbortError,
 	BudgetError,
 	BudgetUnavailableError,
 	CookieParseError,
@@ -645,8 +647,6 @@ function isHttpUrl(url) {
 	}
 }
 
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
 // Readability ships a browser-ready build alongside its Node entry point; we
 // inject that file into the page rather than pulling a second DOM
 // implementation (jsdom) into Node just to re-parse markup Chromium already
@@ -842,6 +842,14 @@ export async function render(url, options = {}) {
 	validateDuration(opts.timeout, "timeout");
 	validateDuration(opts.settle, "settle");
 
+	// The caller's cancel. Every wait below answers to it: the ones trawl owns
+	// take the signal, and the browser's end because the context is closed
+	// under them.
+	const signal = opts.signal ?? undefined;
+	if (signal !== undefined && !(signal instanceof AbortSignal)) {
+		throw new Error("signal expects an AbortSignal");
+	}
+
 	// Validated here for the same reason: a malformed click list is a caller
 	// bug, and must not cost a robots.txt request or a browser launch. The
 	// scroll surface gets the same treatment: a malformed or over-cap list,
@@ -873,7 +881,10 @@ export async function render(url, options = {}) {
 	// though a block there is recorded against it.
 	const origin = stateOrigin(url);
 	const cooldown = origin ? createCooldownStore({ stateDir }) : null;
+	// Also the last look at `signal` before a request: nothing is sent, and on
+	// this first call nothing is reserved, for a caller that has cancelled.
 	const admit = (checkOpts) => {
+		throwIfAborted(signal);
 		if (!cooldown) return;
 		if (opts.ignoreCooldown) cooldown.read(origin);
 		else cooldown.check(origin, checkOpts);
@@ -962,6 +973,7 @@ export async function render(url, options = {}) {
 			// fixed, sane budget.
 			timeout: ROBOTS_TIMEOUT_MS,
 			fetch,
+			signal,
 			...(cookie && { cookie }),
 			// Paced on the Crawl-delay stored by an earlier run (if any), since
 			// this run hasn't learned the current policy yet. A failed fetch
@@ -969,7 +981,8 @@ export async function render(url, options = {}) {
 			// The cooldown is re-checked after the pacing wait, in case another
 			// process recorded one meanwhile.
 			...(pacer && {
-				gate: (start) => pacer.gate(start, { admit: () => admit() }),
+				gate: (start) =>
+					pacer.gate(start, { admit: () => admit(), signal }),
 			}),
 		});
 		if (!verdict.allowed && strictRobots) {
@@ -983,7 +996,9 @@ export async function render(url, options = {}) {
 		// Without pacing, honoring `Crawl-delay` means spacing the two requests
 		// this run makes — robots.txt, then the page. With pacing, the gate in
 		// front of the navigation enforces the same gap (and more).
-		if (!pacer && navCrawlDelayMs > 0) await sleep(navCrawlDelayMs);
+		if (!pacer && navCrawlDelayMs > 0) {
+			await realSleep(navCrawlDelayMs, signal);
+		}
 	};
 	if (robotsCheck && !robotsViaProfile) {
 		// A secret: it goes into the request header and nowhere else. Always a
@@ -1011,7 +1026,9 @@ export async function render(url, options = {}) {
 	const navigate = async (page, waitUntil, checkOpts) => {
 		const start = () => page.goto(url, { waitUntil, timeout: opts.timeout });
 		const gateAdmit = () => admit(checkOpts);
-		if (pacer) return pacer.gate(start, { ...navPolicy(), admit: gateAdmit });
+		if (pacer) {
+			return pacer.gate(start, { ...navPolicy(), admit: gateAdmit, signal });
+		}
 		gateAdmit();
 		return start();
 	};
@@ -1092,6 +1109,16 @@ export async function render(url, options = {}) {
 			// Advisory bookkeeping: it must never take the render down.
 		}
 	};
+	// Once the page exists, an abort closes the context, which rejects whatever
+	// Playwright call is pending on it. Not before: a `newPage()` that is
+	// pending when its context closes never settles, so the setup calls are
+	// left to finish and the signal is checked after them. Playwright's close()
+	// returns at once when a close is already under way, so the listener and
+	// the teardown share one promise: the teardown must not redact a HAR that
+	// is not written yet.
+	let closing;
+	const closeContext = () => (closing ??= context?.close());
+	const onAbort = () => closeContext()?.catch(() => {});
 	try {
 		if (opts.profileDir) {
 			mkdirSync(opts.profileDir, { recursive: true });
@@ -1104,6 +1131,9 @@ export async function render(url, options = {}) {
 			browser = await browserType.launch({ executablePath, headless: true });
 			context = await browser.newContext(contextOptions);
 		}
+		// An abort during the launch: the `finally` closes what the launch went
+		// on to produce.
+		throwIfAborted(signal);
 		// `cookies`: an already-parsed, already-filtered list (src/cookies.mjs),
 		// added before the first page exists, so the first request carries
 		// them. On the ephemeral path they die with the context; with
@@ -1137,6 +1167,10 @@ export async function render(url, options = {}) {
 		}
 		page = await context.newPage();
 		page.on("response", onResponse);
+		// No await between the check and the listener, so no abort slips past
+		// both of them.
+		throwIfAborted(signal);
+		signal?.addEventListener("abort", onAbort, { once: true });
 
 		// `networkidle` never fires on a page that deliberately keeps a socket
 		// open — a websocket, an SSE stream, a long-poll — and that describes a
@@ -1294,6 +1328,9 @@ export async function render(url, options = {}) {
 		// but the run must still fail rather than report success.
 		checkInteractionNav?.();
 
+		// The probes above ignore Playwright errors, so an abort that landed
+		// in one must not pass for success.
+		throwIfAborted(signal);
 		ok = true;
 		return {
 			body,
@@ -1309,7 +1346,13 @@ export async function render(url, options = {}) {
 			// Only for `format: "links"`: the records `body` was joined from.
 			...(links && { links }),
 		};
+	} catch (err) {
+		// Whatever the closing browser made the pending step report (a
+		// ClickError, a ScrollError, "target closed") is the cancel's doing.
+		throwIfAborted(signal);
+		throw err;
 	} finally {
+		signal?.removeEventListener("abort", onAbort);
 		// Land the cooldown writes before anything else can fail: a block
 		// (403/429/503 or a served-with-200 challenge) this run saw must be on
 		// disk for the next one, whatever happened.
@@ -1322,7 +1365,7 @@ export async function render(url, options = {}) {
 		let closeError;
 		if (context) {
 			try {
-				await context.close();
+				await closeContext();
 			} catch (err) {
 				// Swallow a teardown failure only when an error is already
 				// propagating: it must not mask the error that got us here. On the

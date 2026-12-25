@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`render()` takes a `signal` to cancel a call (#233).** Aborting it ends
+  the pacing, `Crawl-delay`, `robots.txt`, navigation, selector, settle, click
+  and scroll waits, closes the browser, and rejects with the new exported
+  `AbortError`. No request starts after the abort, and an already-fired
+  signal does no network or browser work and reserves no budget slot. A slot
+  already reserved stays counted and a block already seen still starts its
+  cooldown.
 - **MCP results report the HTTP status, the final URL and a downgraded wait
   (#232).** The renderer always returned all three; the MCP layer dropped
   them, so a `404` or `500` page, a `429` or `503` served while trawl put the
@@ -26,6 +33,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The MCP server stops a render when the call is cancelled or the client
+  disconnects (#233).** A cancelled tool call used to run on until it finished
+  or timed out, with its browser open and possibly still to request the page.
+  `notifications/cancelled` now stops the render and closes its browser, and
+  closing stdin cancels every call in progress and exits once their browsers
+  have closed, waiting at most 10 seconds.
 - **A truncated MCP link list is cut after a whole link (#229).** When the
   output of `fetch_links`, or of `fetch_page` with `format: "links"`, ran
   past the character budget, the server cut it at a fixed position, which
