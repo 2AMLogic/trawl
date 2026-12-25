@@ -269,10 +269,6 @@ export function launchableBrowser(
 	}
 }
 
-export function isLaunchableBrowser(p, fs, plat) {
-	return launchableBrowser(p, fs, plat) !== null;
-}
-
 // The browser recorded for `profileDir` (resolved real path), or null when
 // there is no usable marker: none, a directory, unreadable, oversized, not
 // privately owned (it or its directory), malformed, or a path

@@ -271,10 +271,6 @@ export function createBudgetStore({
 
 	return {
 		reserve,
-		// Record the attempt without enforcing the cap: the `ignoreBudget`
-		// path. Cooldowns and pacing are the caller's business, not this
-		// store's.
-		record: (origin) => reserve(origin, { enforce: false }),
 		dir,
 		statePathFor: (origin) => stateFilesFor(dir, origin).statePath,
 	};
