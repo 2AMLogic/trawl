@@ -24,18 +24,14 @@ import {
 	CooldownError,
 	createCooldownStore,
 } from "./cooldown.mjs";
-import {
-	createPacer,
-	defaultStateDir,
-	validateMinInterval,
-} from "./pacing.mjs";
+import { createPacer, validateMinInterval } from "./pacing.mjs";
 import {
 	ROBOTS_TIMEOUT_MS,
 	checkRobotsAllowed,
 	crawlDelayMs,
 	robotsDenialMessage,
 } from "./robots.mjs";
-import { stateOrigin, isLoopbackOrigin, realSleep } from "./state.mjs";
+import { defaultStateDir, stateOrigin, isLoopbackOrigin, realSleep } from "./state.mjs";
 
 // The public cookie surface, re-exported so a library caller can build the
 // list `{ cookies: [...] }` wants without a second entry point: the `exports`
