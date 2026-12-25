@@ -98,6 +98,63 @@ export function truncateLinks(body, limit, records) {
 	);
 }
 
+// What the renderer saw that the text alone cannot say (#232). `render()`
+// reports the HTTP status, the URL the page ended at and whether the wait
+// condition was downgraded, and all three were dropped here: an error page
+// came back looking exactly like content, a redirect left no trace of which
+// page this was, and a page read after a downgraded wait looked whole.
+// `_meta` carries the raw values on every result, for a client that reads
+// it; the unusual ones are repeated as one text item after the page text,
+// because many clients never show `_meta` to the model. Nothing is refused
+// that is returned today: an error page is still content.
+
+// One URL as the page it names, for asking whether the page moved.
+// `page.url()` is normalized (`https://example.com` comes back as
+// `https://example.com/`), so a raw comparison would flag every bare origin:
+// both sides go through the same parser first. The fragment is dropped,
+// since it never names another document. Null for anything that does not
+// parse — only a stub's URL reaches here unparsed — which adds no notice
+// rather than a tool error.
+function pageLocation(url) {
+	if (typeof url !== "string") return null;
+	try {
+		const parsed = new URL(url);
+		parsed.hash = "";
+		return parsed.href;
+	} catch {
+		return null;
+	}
+}
+
+// One `[trawl: …]` line per unusual thing about the load; empty for a plain
+// page, which is the common case and must read exactly as it did before.
+export function loadNotices({ requested, status, url, waitUntilFallback }) {
+	const notices = [];
+	if (typeof status === "number" && status >= 400) {
+		notices.push(
+			`[trawl: the server answered HTTP ${status}, an error status. The page ` +
+				"text is what came with it, so it may be an error page rather than " +
+				"the content you asked for.]",
+		);
+	}
+	const requestedAt = pageLocation(requested);
+	const finalAt = pageLocation(url);
+	if (requestedAt !== null && finalAt !== null && requestedAt !== finalAt) {
+		notices.push(
+			`[trawl: the page is at ${url}, not the ${requested} you asked for.]`,
+		);
+	}
+	if (waitUntilFallback) {
+		notices.push(
+			`[trawl: ${waitUntilFallback.from} timed out, so the page was read at ` +
+				`${waitUntilFallback.to} instead and may be incomplete. Pass ` +
+				`\`wait_until\` "${waitUntilFallback.to}" with \`settle_ms\` to skip ` +
+				"the wait next time.]",
+		);
+	}
+	return notices;
+}
+
 // Load controls. `render()` has always accepted `waitUntil`, `settle` and
 // `timeout`; only this surface's mapping and schemas were missing, so an agent
 // could not reach the README's own "Pages that never go idle" recipe
@@ -414,14 +471,36 @@ export async function callTool(name, args = {}, deps = {}) {
 			options.format === "links"
 				? truncateLinks(body, limit, result.links)
 				: truncate(body, limit);
+		const notices = loadNotices({
+			requested: url,
+			status: result.status,
+			url: result.url,
+			waitUntilFallback: result.waitUntilFallback,
+		});
 		return {
-			content: [{ type: "text", text: cut }],
-			// How many scroll steps ran, alongside the text — the text itself
+			// The page text first and exactly as extracted. Anything unusual
+			// about the load follows as an item of its own, never folded into
+			// the text, where a reader could take one for the other.
+			content: [
+				{ type: "text", text: cut },
+				...(notices.length > 0 ? [{ type: "text", text: notices.join("\n") }] : []),
+			],
+			// What the renderer saw, alongside the text — the text itself
 			// stays exactly the extracted content. It lives in `_meta`, the
 			// spec's designated extension point: a bare top-level key is no
 			// part of CallToolResult, and a client validating the result
 			// strictly rejects the whole call over it (unrecognized_keys).
-			_meta: { scrollsPerformed: result.scrollsPerformed },
+			_meta: {
+				// How many scroll steps ran.
+				scrollsPerformed: result.scrollsPerformed,
+				// The main frame's HTTP status, null when there was no
+				// response to read one from; the URL the page ended at, after
+				// redirects; and `{ from, to }` when the wait condition was
+				// downgraded, null otherwise.
+				status: result.status ?? null,
+				finalUrl: result.url ?? null,
+				waitUntilFallback: result.waitUntilFallback ?? null,
+			},
 		};
 	} catch (err) {
 		return {

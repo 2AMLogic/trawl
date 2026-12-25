@@ -730,6 +730,21 @@ as the CLI and library, shared through the same state directory
 the window. Loopback origins (`localhost`, `127.x.x.x`, `[::1]`) are exempt
 from both, as in every entry point. There is no MCP-level budget override.
 
+Every successful result also carries `_meta.status` (the HTTP status of the
+main frame's response), `_meta.finalUrl` (the URL the page ended at, after
+redirects) and `_meta.waitUntilFallback` (`{"from": "networkidle", "to":
+"domcontentloaded"}` when that wait timed out and the page was read at
+`domcontentloaded` instead; `null` otherwise), beside `_meta.scrollsPerformed`.
+Many clients do not show `_meta` to the model, so when something about the
+load is unusual a second text item follows the page text and says so: the
+status is 400 or higher, the final URL differs from the one you requested
+(a redirect — the notice gives the final URL; URL spelling alone, such as the
+trailing slash on a bare origin, or the fragment, adds nothing), or the wait
+was downgraded (the page may be incomplete). An error page is still returned
+as content, never a tool error. The page text is unchanged and always first
+(`content[0]` is what the page said), and the notice is never cut by the
+character budget. A plain page returns a single content item.
+
 ## Why not X?
 
 - **`curl` / `wget`** — no JavaScript engine, so SPAs come back empty.

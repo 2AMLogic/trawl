@@ -5,6 +5,9 @@
 
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
@@ -15,12 +18,18 @@ import {
 	MAX_WAIT_MS,
 	WAIT_UNTIL,
 	callTool,
+	loadNotices,
 	maxChars,
 	renderOptionsFor,
 	truncate,
 } from "../src/mcp.mjs";
 import { DEFAULT_MAX_SCROLLS, WAIT_UNTIL as RENDER_WAIT_UNTIL } from "../src/render.mjs";
-import { binLink, browserOpts as opts, fixtureUrl as sharedFixtureUrl, runBin, runViaBin } from "./helpers.mjs";
+import { binLink, browserOpts as opts, fixtureUrl as sharedFixtureUrl, runBin, runViaBin, serve } from "./helpers.mjs";
+
+// The loopback page below goes through render(), which keeps its pacing and
+// cooldown state in $TRAWL_STATE_DIR: point it at a throwaway directory so no
+// test here ever reads or writes the real ~/.cache/trawl.
+process.env.TRAWL_STATE_DIR = mkdtempSync(path.join(tmpdir(), "trawl-mcp-state-"));
 
 // A render stub that records what it was handed and replays a canned result.
 function stubRender(body = "ok") {
@@ -685,6 +694,227 @@ test("output within the budget comes back as is, from both tools", async () => {
 	}
 });
 
+// --- what the text alone cannot say: status, final URL, wait downgrade ------
+//
+// `render()` reports all three and the handler dropped them, so an error page
+// read like content, a redirect left no trace of which page this was, and a
+// page read after a downgraded wait looked whole (#232). The values ride in
+// `_meta`; the unusual ones are also a second text item after the page text,
+// for the clients that never show `_meta` to the model.
+
+// A render stub built the way `render()` builds its result, for a plain page.
+const stubResult = (overrides = {}) => async (url) => ({
+	body: "page text",
+	status: 200,
+	url,
+	screenshot: null,
+	waitUntilFallback: null,
+	scrollsPerformed: 0,
+	...overrides,
+});
+
+const BOTH_TOOLS = ["fetch_page", "fetch_links"];
+const notice = (result) => result.content[1]?.text;
+
+test("both tools return status, finalUrl and waitUntilFallback in _meta", async () => {
+	for (const name of BOTH_TOOLS) {
+		const result = await callTool(name, { url: "https://example.com/" }, { render: stubResult(), env: {} });
+		assert.equal(result.isError, undefined, name);
+		assert.deepEqual(
+			result._meta,
+			{
+				scrollsPerformed: 0,
+				status: 200,
+				finalUrl: "https://example.com/",
+				waitUntilFallback: null,
+			},
+			name,
+		);
+	}
+});
+
+test("a result that omits them reports null in _meta, not an error", async () => {
+	const bare = async () => ({ body: "body" });
+	for (const name of BOTH_TOOLS) {
+		const result = await callTool(name, { url: "u" }, { render: bare, env: {} });
+		assert.equal(result.isError, undefined, name);
+		assert.deepEqual(result.content, [{ type: "text", text: "body" }], name);
+		assert.deepEqual(
+			result._meta,
+			{ scrollsPerformed: undefined, status: null, finalUrl: null, waitUntilFallback: null },
+			name,
+		);
+	}
+});
+
+test("a 404 and a 503 each add a notice naming the status, as content rather than an error", async () => {
+	for (const status of [404, 503]) {
+		for (const name of BOTH_TOOLS) {
+			const result = await callTool(name, { url: "https://example.com/" }, { render: stubResult({ status }), env: {} });
+			const what = `${name} ${status}`;
+			assert.equal(result.isError, undefined, what);
+			assert.equal(result.content.length, 2, what);
+			// The page text is untouched and still first: an error page is
+			// still content.
+			assert.equal(text(result), "page text", what);
+			assert.match(notice(result), new RegExp(`HTTP ${status}\\b`), what);
+			assert.equal(result._meta.status, status);
+		}
+	}
+});
+
+test("a redirect adds a notice with the final URL", async () => {
+	for (const name of BOTH_TOOLS) {
+		const result = await callTool(
+			name,
+			{ url: "https://example.com/start" },
+			{ render: stubResult({ url: "https://example.com/final" }), env: {} },
+		);
+		assert.equal(result.isError, undefined, name);
+		assert.equal(text(result), "page text", name);
+		assert.ok(notice(result).includes("https://example.com/final"), name);
+		assert.equal(result._meta.finalUrl, "https://example.com/final", name);
+	}
+});
+
+test("URL spelling alone adds no notice", async () => {
+	// `page.url()` normalizes what was asked for — a bare origin gains its
+	// slash, the host is lowercased, a default port is dropped — and a
+	// fragment never names another document. Each pair is one page, so one
+	// content item.
+	const samePage = [
+		["https://example.com", "https://example.com/"],
+		["https://example.com/page#top", "https://example.com/page#section-2"],
+		["https://example.com/page#top", "https://example.com/page"],
+		["https://EXAMPLE.com/a/b?x=1", "https://example.com/a/b?x=1"],
+		["https://example.com:443/", "https://example.com/"],
+	];
+	for (const [requested, finalUrl] of samePage) {
+		for (const name of BOTH_TOOLS) {
+			const result = await callTool(name, { url: requested }, { render: stubResult({ url: finalUrl }), env: {} });
+			const what = `${name} ${requested} -> ${finalUrl}`;
+			assert.equal(result.isError, undefined, what);
+			assert.deepEqual(result.content, [{ type: "text", text: "page text" }], what);
+			assert.equal(result._meta.finalUrl, finalUrl, what);
+		}
+	}
+});
+
+test("a downgraded wait adds a notice that the page may be incomplete", async () => {
+	const waitUntilFallback = { from: "networkidle", to: "domcontentloaded" };
+	for (const name of BOTH_TOOLS) {
+		const result = await callTool(name, { url: "https://example.com/" }, { render: stubResult({ waitUntilFallback }), env: {} });
+		assert.equal(result.isError, undefined, name);
+		assert.equal(text(result), "page text", name);
+		assert.match(notice(result), /networkidle timed out/, name);
+		assert.match(notice(result), /domcontentloaded/, name);
+		assert.match(notice(result), /may be incomplete/, name);
+		assert.deepEqual(result._meta.waitUntilFallback, waitUntilFallback, name);
+	}
+});
+
+test("a null status, as for a load with no response to read one from, adds no status notice", async () => {
+	for (const name of BOTH_TOOLS) {
+		const result = await callTool(name, { url: "file:///tmp/page.html" }, { render: stubResult({ status: null }), env: {} });
+		assert.equal(result.isError, undefined, name);
+		assert.equal(result.content.length, 1, name);
+		assert.equal(result._meta.status, null, name);
+	}
+});
+
+test("negative control: a plain 200 with no redirect and no fallback is yesterday's result", async () => {
+	for (const name of BOTH_TOOLS) {
+		const result = await callTool(name, { url: "https://example.com/page" }, { render: stubResult(), env: {} });
+		assert.deepEqual(
+			result,
+			{
+				content: [{ type: "text", text: "page text" }],
+				_meta: {
+					scrollsPerformed: 0,
+					status: 200,
+					finalUrl: "https://example.com/page",
+					waitUntilFallback: null,
+				},
+			},
+			name,
+		);
+	}
+});
+
+test("the notice is not charged to the character budget, nor cut by it", async () => {
+	const requested = "https://example.com/missing";
+	for (const name of BOTH_TOOLS) {
+		const result = await callTool(name, { url: requested }, { render: stubResult({ body: "z".repeat(500), status: 404 }), env: budget(10) });
+		// The budget fell on the page text alone...
+		assert.match(text(result), /truncated to \d+ of 500 characters/, name);
+		// ...and the notice came through whole, long past the budget.
+		const whole = loadNotices({ requested, status: 404, url: requested, waitUntilFallback: null }).join("\n");
+		assert.ok(whole.length > 10);
+		assert.equal(notice(result), whole, name);
+	}
+});
+
+test("several unusual facts at once are one item, one line each", async () => {
+	const result = await callTool(
+		"fetch_page",
+		{ url: "https://example.com/start" },
+		{
+			render: stubResult({
+				status: 503,
+				url: "https://example.com/final",
+				waitUntilFallback: { from: "networkidle", to: "domcontentloaded" },
+			}),
+			env: {},
+		},
+	);
+	assert.equal(result.isError, undefined);
+	assert.equal(text(result), "page text");
+	const lines = notice(result).split("\n");
+	assert.equal(lines.length, 3);
+	assert.match(lines[0], /HTTP 503/);
+	assert.ok(lines[1].includes("https://example.com/final"));
+	assert.match(lines[2], /may be incomplete/);
+	// Every line is marked as trawl's own, like the truncation notice.
+	assert.ok(lines.every((line) => line.startsWith("[trawl: ") && line.endsWith("]")));
+});
+
+test("results with and without a notice, from both tools, pass strict CallToolResult validation", async () => {
+	for (const name of BOTH_TOOLS) {
+		const plain = await callTool(name, { url: "https://example.com/page" }, { render: stubResult(), env: {} });
+		const unusual = await callTool(
+			name,
+			{ url: "https://example.com/start" },
+			{
+				render: stubResult({
+					status: 503,
+					url: "https://example.com/final",
+					waitUntilFallback: { from: "networkidle", to: "domcontentloaded" },
+				}),
+				env: {},
+			},
+		);
+		assert.equal(plain.content.length, 1, name);
+		assert.deepEqual(unusual.content.map((c) => c.type), ["text", "text"], name);
+		assert.doesNotThrow(() => CallToolResultSchema.strict().parse(plain), name);
+		assert.doesNotThrow(() => CallToolResultSchema.strict().parse(unusual), name);
+	}
+});
+
+test("an existing stub's unparsable URL adds neither a notice nor an error", async () => {
+	// `stubRender` answers an unparsable "u" with the same string as the final
+	// URL and omits waitUntilFallback, as the stubs in this file always have.
+	for (const name of BOTH_TOOLS) {
+		const result = await callTool(name, { url: "u" }, { render: stubRender("body"), env: {} });
+		assert.equal(result.isError, undefined, name);
+		assert.deepEqual(result.content, [{ type: "text", text: "body" }], name);
+		assert.deepEqual(
+			result._meta,
+			{ scrollsPerformed: undefined, status: 200, finalUrl: "u", waitUntilFallback: null },
+			name,
+		);
+	}
+});
+
 // --- error translation ------------------------------------------------------
 
 test("a render failure becomes a tool error, not a throw", async () => {
@@ -887,4 +1117,43 @@ test("fetch_links scopes a selector list the way -f links does", opts, async () 
 	const cli = await runViaBin(["-f", "links", "-s", "nav, footer", url], {}, "trawl-mcp-links-");
 	assert.equal(cli.code, 0, cli.stderr);
 	assert.equal(cli.stdout, `${expected}\n`);
+});
+
+test("against a real page, a 404 and a redirect each add their notice and a plain page adds none", opts, async () => {
+	// A loopback origin is exempt from the pacing floor and the page budget,
+	// so the three loads cost no waits. The real `page.url()` is what the
+	// requested URL is compared against, normalized.
+	const site = await serve({
+		"/robots.txt": "User-agent: *\nAllow: /\n",
+		"/start": (req, res) => {
+			res.writeHead(302, { location: "/final" });
+			res.end();
+		},
+		"/final": "<!doctype html><title>Final</title><p>landed</p>",
+	});
+	try {
+		const missing = await callTool("fetch_links", { url: `${site.origin}/missing` });
+		assert.equal(missing.isError, undefined);
+		assert.equal(missing._meta.status, 404);
+		assert.match(notice(missing), /HTTP 404/);
+
+		const redirected = await callTool("fetch_page", { url: `${site.origin}/start` });
+		assert.equal(redirected.isError, undefined);
+		assert.equal(redirected._meta.status, 200);
+		assert.equal(redirected._meta.finalUrl, `${site.origin}/final`);
+		assert.match(text(redirected), /landed/);
+		assert.ok(notice(redirected).includes(`${site.origin}/final`));
+
+		const plain = await callTool("fetch_page", { url: `${site.origin}/final` });
+		assert.equal(plain.isError, undefined);
+		assert.equal(plain.content.length, 1);
+		assert.deepEqual(plain._meta, {
+			scrollsPerformed: 0,
+			status: 200,
+			finalUrl: `${site.origin}/final`,
+			waitUntilFallback: null,
+		});
+	} finally {
+		await site.close();
+	}
 });
