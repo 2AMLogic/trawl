@@ -15,6 +15,8 @@ test("redactHar blanks credential headers and cookie values, keeps names", () =>
 						headers: [
 							{ name: "cookie", value: `sid=${SENTINEL}` },
 							{ name: "AUTHORIZATION", value: `Bearer ${SENTINEL}` },
+							// The header a fetch behind HTTP Basic auth records (#245).
+							{ name: "Authorization", value: `Basic ${Buffer.from(`alice:${SENTINEL}`).toString("base64")}` },
 							{ name: "Proxy-Authorization", value: SENTINEL },
 							{ name: "Accept", value: "text/html" },
 						],

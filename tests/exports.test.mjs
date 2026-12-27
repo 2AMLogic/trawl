@@ -5,6 +5,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+	AuthRejectedError,
 	AuthWallError,
 	BlockedError,
 	browserWouldReject,
@@ -118,6 +119,7 @@ test("the existing exports keep working", () => {
 	assert.deepEqual(FORMATS, ["text", "html", "links", "title", "markdown"]);
 	assert.deepEqual(WAIT_UNTIL, ["load", "domcontentloaded", "networkidle"]);
 	for (const Err of [
+		AuthRejectedError,
 		AuthWallError,
 		BlockedError,
 		BudgetError,
@@ -133,6 +135,16 @@ test("the existing exports keep working", () => {
 	assert.equal(new BlockedError([], {}).name, "BlockedError");
 	assert.equal(new ClickError("boom", {}).name, "ClickError");
 	assert.equal(new ScrollError("boom", { step: 1, selector: "bottom" }).name, "ScrollError");
+});
+
+test("a rejected HTTP Basic login is importable and apart from an auth wall", () => {
+	const rejected = new AuthRejectedError({ url: "https://x.test/a", origin: "https://x.test" });
+	assert.equal(rejected.name, "AuthRejectedError");
+	assert.equal(rejected.status, 401);
+	assert.equal(rejected.origin, "https://x.test");
+	// `instanceof` across the package boundary: what render() rejects with.
+	assert.ok(rejected instanceof AuthRejectedError);
+	assert.ok(!(rejected instanceof AuthWallError));
 });
 
 test("the budget errors are importable and distinguishable", () => {

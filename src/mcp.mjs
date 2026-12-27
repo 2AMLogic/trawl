@@ -6,7 +6,9 @@
 // session — trawl fetches. That is on purpose even though the CLI and
 // library can `--click`: a person choosing a selector to press is one thing,
 // an agent pressing whatever a page it is reading tells it to is another, so
-// the agent-facing surface stays read-only.
+// the agent-facing surface stays read-only. `http_auth` (#245) keeps to that:
+// an HTTP Basic login for the one fetch, passed as its value, never as a file
+// for the server to read — that input is the CLI's `--http-auth-file` alone.
 //
 // Browser lifecycle is per call: every handler goes through `render()`, which
 // owns its own launch/close, exactly like the CLI does. No pooling, no shared
@@ -21,6 +23,7 @@ import {
 	normalizeScrollSteps,
 	render,
 } from "./render.mjs";
+import { normalizeHttpAuth } from "./httpauth.mjs";
 
 // Page text routinely blows past a sane tool-result budget. v1 truncates with
 // a notice rather than paginating: `fetch_links` already covers the
@@ -243,6 +246,29 @@ const SCROLL_PROPERTIES = {
 	},
 };
 
+// HTTP Basic auth for one fetch (#245), spread into both tools. The pair is
+// the only shape: no file path, so a caller cannot have the server read a
+// file of its choosing — that input is the CLI's `--http-auth-file` alone.
+const HTTP_AUTH_PROPERTY = {
+	http_auth: {
+		type: "object",
+		properties: {
+			username: { type: "string" },
+			password: { type: "string" },
+		},
+		required: ["username", "password"],
+		additionalProperties: false,
+		description:
+			"HTTP Basic credentials for this one fetch, as " +
+			'{ username, password }. They go only to the origin of `url`, and ' +
+			"only when it asks; a site the page redirects to or loads from " +
+			"gets nothing. Nothing is stored. A rejected login is a tool " +
+			"error. The password travels in this call's arguments, which the " +
+			"MCP client may keep in its transcript or logs and the model " +
+			"reads: for a long-lived secret prefer the CLI's --http-auth-file.",
+	},
+};
+
 export const TOOLS = [
 	{
 		name: "fetch_page",
@@ -276,6 +302,7 @@ export const TOOLS = [
 				},
 				...LOAD_CONTROL_PROPERTIES,
 				...SCROLL_PROPERTIES,
+				...HTTP_AUTH_PROPERTY,
 			},
 			required: ["url"],
 			additionalProperties: false,
@@ -300,6 +327,7 @@ export const TOOLS = [
 				},
 				...LOAD_CONTROL_PROPERTIES,
 				...SCROLL_PROPERTIES,
+				...HTTP_AUTH_PROPERTY,
 			},
 			required: ["url"],
 			additionalProperties: false,
@@ -419,6 +447,16 @@ function scrollControlsFor(args) {
 	};
 }
 
+// HTTP Basic credentials (`http_auth`), mapped to render()'s `httpAuth`. The
+// schema's shape is advertisement only (see `optionalMs`), so the pair is
+// validated here by the renderer's own check: a bad one is a tool error
+// naming the part at fault, never its content, before any render work.
+function httpAuthFor(args) {
+	const value = args?.http_auth;
+	if (value === undefined || value === null) return {};
+	return { httpAuth: normalizeHttpAuth(value, '"http_auth"') };
+}
+
 // Map an MCP tool call's arguments onto `render()`'s options. Kept separate
 // from the handlers so the mapping is unit-testable without a browser.
 export function renderOptionsFor(name, args = {}) {
@@ -430,6 +468,7 @@ export function renderOptionsFor(name, args = {}) {
 				selector: requireString(args, "selector"),
 				...loadControlsFor(args),
 				...scrollControlsFor(args),
+				...httpAuthFor(args),
 			},
 		};
 	}
@@ -448,6 +487,7 @@ export function renderOptionsFor(name, args = {}) {
 				waitForSelector: requireString(args, "wait_for"),
 				...loadControlsFor(args),
 				...scrollControlsFor(args),
+				...httpAuthFor(args),
 			},
 		};
 	}

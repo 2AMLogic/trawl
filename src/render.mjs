@@ -32,6 +32,7 @@ import {
 	robotsDenialMessage,
 } from "./robots.mjs";
 import { defaultStateDir, stateOrigin, isLoopbackOrigin, realSleep } from "./state.mjs";
+import { basicAuthorization, normalizeHttpAuth } from "./httpauth.mjs";
 
 // The public cookie surface, re-exported so a library caller can build the
 // list `{ cookies: [...] }` wants without a second entry point: the `exports`
@@ -156,6 +157,31 @@ export class AuthWallError extends Error {
 		this.name = "AuthWallError";
 		this.reasons = reasons;
 		this.url = url;
+	}
+}
+
+// Thrown instead of returning a body when the origin asked for — the one
+// `httpAuth` is bound to — answers the request that carried the supplied
+// HTTP Basic credentials with `401` (#245). Distinct from AuthWallError:
+// that one is a guess from the shape of a rendered page, this one is the
+// server's own answer to credentials, and it stands whether or not the `401`
+// body has a sign-in form. A distinct `name` (and the CLI's exit code 6) lets
+// a calling agent tell "fix the credentials" apart from "ask a user to sign
+// in". Only the credentialed origin can raise it: a `401` from anywhere else
+// — no credentials supplied, or a redirect to another origin, which received
+// none — is an ordinary error response, rendered as before.
+export class AuthRejectedError extends Error {
+	constructor({ url, origin }) {
+		super(
+			`the site rejected the HTTP Basic credentials (HTTP 401 from ${origin}). ` +
+				"Nothing was read: check the username and password. If the site signs " +
+				"in through an HTML form rather than HTTP Basic auth, use `trawl login " +
+				"<origin> --profile <dir>` and --profile <dir> instead.",
+		);
+		this.name = "AuthRejectedError";
+		this.url = url;
+		this.origin = origin;
+		this.status = 401;
 	}
 }
 
@@ -871,6 +897,18 @@ export async function render(url, options = {}) {
 	const stateDir =
 		opts.stateDir ?? opts.pacingStateDir ?? defaultStateDir();
 
+	// HTTP Basic auth for this one fetch (#245): `{ username, password }`,
+	// validated here like the click list above, so a malformed credential is
+	// a caller bug that costs no request. It is bound to the origin of the
+	// URL asked for (scheme, host and port), so it needs an http(s) URL.
+	const httpAuth =
+		opts.httpAuth === undefined || opts.httpAuth === null
+			? null
+			: normalizeHttpAuth(opts.httpAuth);
+	if (httpAuth && !isHttpUrl(url)) {
+		throw new Error("httpAuth needs an http(s) URL: the credential is bound to the URL's origin");
+	}
+
 	// Per-origin cooldowns (src/cooldown.mjs): a main-frame block (403/429/503,
 	// or a challenge page served with 200) seen by any earlier run refuses
 	// this one with a CooldownError until it expires — checked here, before
@@ -957,6 +995,13 @@ export async function render(url, options = {}) {
 	// Either way the header is trawl's, not the browser's: a cross-origin
 	// redirect drops it (Node fetch), a `Set-Cookie` on the robots.txt
 	// response is not stored, and the request is not in a `--har`.
+	//
+	// With `httpAuth`, the request also carries the credential, but only to
+	// answer a Basic challenge from this same origin, as the browser's page
+	// request does (src/robots.mjs `authorization`). A robots.txt behind the
+	// same HTTP Basic auth as the page is thus read, and its rules and
+	// Crawl-delay apply; one that answers `401` again is a 4xx, so allowed.
+	const authorization = httpAuth ? basicAuthorization(httpAuth) : undefined;
 	const strictRobots = opts.respectRobots === true;
 	const robotsCheck = isHttpUrl(url);
 	const robotsViaProfile = robotsCheck && Boolean(opts.profileDir);
@@ -975,6 +1020,7 @@ export async function render(url, options = {}) {
 			fetch,
 			signal,
 			...(cookie && { cookie }),
+			...(authorization && { authorization }),
 			// Paced on the Crawl-delay stored by an earlier run (if any), since
 			// this run hasn't learned the current policy yet. A failed fetch
 			// records the attempt but keeps the stored delay.
@@ -1062,6 +1108,19 @@ export async function render(url, options = {}) {
 				mode: "full",
 			},
 		}),
+		// HTTP Basic auth for this one fetch (#245). Playwright answers a
+		// challenge from `origin` — the origin of the URL asked for, scheme,
+		// host and port — and only from `origin`, with the credential, once
+		// per request; the first request goes without it, as a browser's and
+		// curl's do. A redirect or a subresource to any other origin that
+		// challenges gets nothing, on any retry. Chromium forgets the pair
+		// with the context: nothing is written to a profile, and a later
+		// `--profile` run without the credential is challenged again (tested
+		// against Chrome Headless Shell 160). A HAR can keep the header once
+		// the same origin's later requests carry it up front, which is what
+		// `--har-redact` blanks. Built here, key by key: a caller's object
+		// never reaches Playwright, so it cannot carry an `origin` of its own.
+		...(httpAuth && { httpCredentials: { ...httpAuth, origin } }),
 	};
 
 	// A plain `browser.launch()` starts from a blank profile every time, so
@@ -1194,6 +1253,20 @@ export async function render(url, options = {}) {
 				retrySuppressed: true,
 			});
 			waitUntilFallback = { from: "networkidle", to: "domcontentloaded" };
+		}
+
+		// The credentialed origin answered the main frame with `401` while
+		// `httpAuth` was supplied. Playwright answers its Basic challenge with
+		// the credentials once (httpCredentials above), so a `401` that is still
+		// the main frame's response is the retried request's: the credential was
+		// rejected, and the body is the server's refusal, not the page. Refused
+		// at once — before a `waitForSelector` could time out on the refusal, and
+		// before the auth-wall check, which would read a `401` page with a
+		// sign-in form as a wall to `trawl login` past. Only this origin's `401`:
+		// one from a redirect target, which received no credentials, is an error
+		// response like any other.
+		if (httpAuth && response?.status() === 401 && stateOrigin(response.url()) === origin) {
+			throw new AuthRejectedError({ url: page.url(), origin });
 		}
 
 		if (opts.waitForSelector) {

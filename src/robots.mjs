@@ -365,6 +365,18 @@ export function safeErrorCode(err) {
 // robots timeout: it rejects with AbortError and never becomes an
 // "unreachable" verdict, which advisory mode would step over on its way to
 // requesting the page.
+//
+// `authorization`, if given, is the ready `Authorization` header value that
+// answers an HTTP Basic challenge from the page's own origin (#245): a ready
+// header, like `cookie`, so this module stays credential-agnostic. The first
+// request carries none, like the browser's page request and like curl; only a
+// `401` whose `WWW-Authenticate` offers `Basic`, answered by this origin (a
+// redirect to another origin is not answered), is retried once with it — the
+// same request, like a redirect hop, so it is not paced separately and the
+// timeout keeps running. Whatever the retry returns decides the verdict, a
+// second `401` included (a 4xx: no restrictions). Node's fetch drops the
+// header on a cross-origin redirect, as for `Cookie`. With an Authorization
+// header sent, a failure's `detail` is allowlisted as it is for a cookie.
 export async function checkRobotsAllowed(url, options = {}) {
 	const {
 		userAgent,
@@ -372,6 +384,7 @@ export async function checkRobotsAllowed(url, options = {}) {
 		fetch: fetchImpl = globalThis.fetch,
 		gate = (start) => start(),
 		cookie,
+		authorization,
 		signal,
 	} = options;
 
@@ -387,8 +400,11 @@ export async function checkRobotsAllowed(url, options = {}) {
 	// refuses outright) is neither sent nor echoed into a diagnostic.
 	const robotsUrl = `${target.origin}/robots.txt`;
 	const sendsCookie = typeof cookie === "string" && cookie !== "";
+	const sendsAuth = typeof authorization === "string" && authorization !== "";
+	// With a secret in the request, an error is described by an allowlisted
+	// code or fixed text only: Node's fetch quotes header values in messages.
 	const detailOf = (err) =>
-		sendsCookie ? (safeErrorCode(err) ?? REQUEST_FAILED) : describeError(err);
+		sendsCookie || sendsAuth ? (safeErrorCode(err) ?? REQUEST_FAILED) : describeError(err);
 	const controller = new AbortController();
 	let timer;
 	let started = false;
@@ -397,19 +413,29 @@ export async function checkRobotsAllowed(url, options = {}) {
 	let crossOrigin = false;
 	const denied = (verdict) => (crossOrigin ? { ...verdict, crossOriginRedirect: true } : verdict);
 	const timedOut = () => unreachable(robotsUrl, { kind: "timeout", timeout });
+	const requestInit = () => ({
+		redirect: "follow",
+		signal: signal
+			? AbortSignal.any([controller.signal, signal])
+			: controller.signal,
+	});
 	const start = () => {
 		throwIfAborted(signal);
 		started = true;
 		timer = setTimeout(() => controller.abort(), timeout);
 		const headers = userAgent ? { "User-Agent": userAgent } : {};
 		if (sendsCookie) headers.Cookie = cookie;
-		return fetchImpl(robotsUrl, {
-			headers,
-			redirect: "follow",
-			signal: signal
-				? AbortSignal.any([controller.signal, signal])
-				: controller.signal,
-		});
+		return fetchImpl(robotsUrl, { headers, ...requestInit() });
+	};
+	// The second request of `response`'s Basic challenge, with the credential;
+	// null when this response is not one to answer.
+	const answer = async (response) => {
+		if (!sendsAuth) return null;
+		const at = challengedAt(response, { origin: target.origin, robotsUrl });
+		if (!at) return null;
+		const headers = userAgent ? { "User-Agent": userAgent } : {};
+		headers.Authorization = authorization;
+		return fetchImpl(at, { headers, ...requestInit() });
 	};
 
 	let text;
@@ -417,6 +443,8 @@ export async function checkRobotsAllowed(url, options = {}) {
 		let response;
 		try {
 			response = await gate(start);
+			// A rejected promise from the retry is read like the first request's.
+			response = (await answer(response)) ?? response;
 		} catch (err) {
 			throwIfAborted(signal);
 			if (!started) throw err;
@@ -477,6 +505,65 @@ function redirectedElsewhere(response, robotsUrl) {
 		return new URL(final).origin !== new URL(robotsUrl).origin;
 	} catch {
 		return false;
+	}
+}
+
+// The challenges of a `WWW-Authenticate` value, one per comma-separated
+// element. A quoted parameter value can hold a comma (`Basic realm="a, b"`),
+// so a split on every comma would invent a second challenge.
+function authChallenges(value) {
+	const challenges = [];
+	let current = "";
+	let quoted = false;
+	for (let i = 0; i < value.length; i++) {
+		const ch = value[i];
+		if (quoted && ch === "\\") {
+			current += ch + (value[i + 1] ?? "");
+			i++;
+			continue;
+		}
+		if (ch === '"') quoted = !quoted;
+		if (ch === "," && !quoted) {
+			challenges.push(current);
+			current = "";
+			continue;
+		}
+		current += ch;
+	}
+	challenges.push(current);
+	return challenges;
+}
+
+// True when a `WWW-Authenticate` header value offers HTTP Basic: one of its
+// challenges has the scheme `Basic`, followed by whitespace or nothing
+// (RFC 9110 §11.6.1: `challenge = auth-scheme [ 1*SP ( token68 / #auth-param ) ]`).
+// `Negotiate, Basic realm="x"` does; a `Bearer` challenge whose realm merely
+// says "Basic" does not.
+export function offersBasicAuth(value) {
+	if (typeof value !== "string") return false;
+	return authChallenges(value).some((c) => /^[\t ]*basic(?:[\t ]|$)/i.test(c));
+}
+
+// Where a Basic challenge of `response` came from, when it is one to answer:
+// a `401` that offers `Basic`, to a request that ended at `origin` — a
+// redirect to another origin is that origin's challenge, not the page's.
+// Else null. Reads defensively: a response without status or headers, or one
+// that throws, is no challenge. `response.headers` is a `Headers` or a plain
+// map, since tests pass either.
+function challengedAt(response, { origin, robotsUrl }) {
+	try {
+		if (Number(response?.status) !== 401) return null;
+		const { headers } = response;
+		const value =
+			typeof headers?.get === "function"
+				? headers.get("www-authenticate")
+				: headers?.["www-authenticate"] ?? headers?.["WWW-Authenticate"];
+		if (!offersBasicAuth(value)) return null;
+		const url = typeof response.url === "string" && response.url !== "" ? response.url : robotsUrl;
+		const at = new URL(url);
+		return at.origin === origin ? at.href : null;
+	} catch {
+		return null;
 	}
 }
 

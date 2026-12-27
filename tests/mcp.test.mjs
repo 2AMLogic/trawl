@@ -5,13 +5,14 @@
 
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { createServer } from "node:http";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
-import { BlockedError } from "../src/render.mjs";
+import { AuthRejectedError, BlockedError } from "../src/render.mjs";
 import {
 	DEFAULT_MAX_CHARS,
 	TOOLS,
@@ -24,7 +25,17 @@ import {
 	truncate,
 } from "../src/mcp.mjs";
 import { DEFAULT_MAX_SCROLLS, WAIT_UNTIL as RENDER_WAIT_UNTIL } from "../src/render.mjs";
-import { binLink, browserOpts as opts, fixtureUrl as sharedFixtureUrl, runBin, runViaBin, serve } from "./helpers.mjs";
+import {
+	AWKWARD,
+	assertNoValue,
+	binLink,
+	browserOpts as opts,
+	fixtureUrl as sharedFixtureUrl,
+	listen,
+	runBin,
+	runViaBin,
+	serve,
+} from "./helpers.mjs";
 
 // The loopback page below goes through render(), which keeps its pacing and
 // cooldown state in $TRAWL_STATE_DIR: point it at a throwaway directory so no
@@ -510,6 +521,162 @@ test("reports scrollsPerformed in _meta alongside the text, for both tools", asy
 	// which rejects the whole tool call.
 	assert.doesNotThrow(() => CallToolResultSchema.strict().parse(page));
 	assert.doesNotThrow(() => CallToolResultSchema.strict().parse(links));
+});
+
+// --- http_auth: HTTP Basic credentials for one fetch (#245) -----------------
+//
+// The mapping and the error paths run on a stub; the last test renders a
+// loopback server that is behind HTTP Basic auth for real.
+
+const SECRET = AWKWARD;
+const ENCODED = Buffer.from(`alice:${SECRET}`, "utf8").toString("base64");
+const noCredential = (...haystacks) => {
+	for (const h of haystacks) assert.ok(!h.includes(ENCODED), "the Authorization value is in the output");
+	assertNoValue(haystacks, SECRET);
+};
+
+test("both tools advertise http_auth as { username, password }, and no file to read", () => {
+	for (const tool of TOOLS) {
+		const prop = tool.inputSchema.properties.http_auth;
+		assert.ok(prop, `${tool.name} has no http_auth`);
+		assert.equal(prop.type, "object");
+		assert.deepEqual(Object.keys(prop.properties), ["username", "password"]);
+		assert.deepEqual(prop.required, ["username", "password"]);
+		assert.equal(prop.additionalProperties, false);
+		// The password is carried in the call, so the schema says where it
+		// travels and that a client may keep it; the only input is the pair,
+		// never a path for the server to open.
+		assert.match(prop.description, /travels in this call's arguments/);
+		assert.match(prop.description, /transcript or logs/);
+		assert.match(prop.description, /--http-auth-file/);
+		for (const key of Object.keys(tool.inputSchema.properties)) {
+			assert.doesNotMatch(key, /file|path/, `${tool.name}.${key}`);
+		}
+	}
+});
+
+test("http_auth maps onto httpAuth for both tools, and is absent when omitted or null", () => {
+	const httpAuth = { username: "alice", password: SECRET };
+	for (const name of ["fetch_page", "fetch_links"]) {
+		const { options } = renderOptionsFor(name, { url: "https://example.com", http_auth: httpAuth });
+		assert.deepEqual(options.httpAuth, httpAuth, name);
+		assert.deepEqual(Object.keys(options.httpAuth), ["username", "password"]);
+		for (const args of [{ url: "https://example.com" }, { url: "https://example.com", http_auth: null }]) {
+			assert.equal("httpAuth" in renderOptionsFor(name, args).options, false, `${name} ${JSON.stringify(args)}`);
+		}
+	}
+});
+
+test("callTool hands httpAuth to render(), and its result and _meta carry no credential", async () => {
+	const render = stubRender("Behind Basic auth");
+	const result = await callTool(
+		"fetch_page",
+		{ url: "https://example.com", http_auth: { username: "alice", password: SECRET } },
+		{ render, env: {} },
+	);
+	assert.equal(result.isError, undefined);
+	assert.equal(text(result), "Behind Basic auth");
+	assert.deepEqual(render.calls[0].options.httpAuth, { username: "alice", password: SECRET });
+	noCredential(JSON.stringify(result));
+	assert.doesNotThrow(() => CallToolResultSchema.strict().parse(result));
+});
+
+test("a malformed http_auth is a tool error naming the part, never the value, and never reaches render", async () => {
+	const render = stubRender();
+	const bad = [
+		[SECRET, /"http_auth" expects \{ username, password \}/],
+		[{ username: "alice" }, /"http_auth": password must be a string/],
+		[{ username: 7, password: SECRET }, /"http_auth": username must be a string/],
+		[{ username: "alice", password: `${SECRET}\n` }, /"http_auth": password contains a control character/],
+		[{ username: "", password: "" }, /"http_auth" needs a username or a password/],
+		[{ username: "al:ice", password: SECRET }, /"http_auth": username must not contain ":"/],
+	];
+	for (const [httpAuth, expected] of bad) {
+		for (const name of ["fetch_page", "fetch_links"]) {
+			const result = await callTool(name, { url: "https://example.com", http_auth: httpAuth }, { render, env: {} });
+			assert.equal(result.isError, true, `${name}: ${JSON.stringify(httpAuth)}`);
+			assert.match(text(result), expected, `${name}: ${JSON.stringify(httpAuth)}`);
+			noCredential(JSON.stringify(result));
+		}
+	}
+	assert.equal(render.calls.length, 0);
+});
+
+test("a rejected login is a tool error on both tools, free of the credential", async () => {
+	const boom = async () => {
+		throw new AuthRejectedError({ url: "https://example.com/page", origin: "https://example.com" });
+	};
+	for (const name of ["fetch_page", "fetch_links"]) {
+		const result = await callTool(
+			name,
+			{ url: "https://example.com/page", http_auth: { username: "alice", password: SECRET } },
+			{ render: boom, env: {} },
+		);
+		assert.equal(result.isError, true, name);
+		assert.match(text(result), /^trawl: the site rejected the HTTP Basic credentials \(HTTP 401 from https:\/\/example\.com\)/);
+		assert.equal(result.content.length, 1, "no page text beside the error");
+		noCredential(JSON.stringify(result));
+	}
+});
+
+// A loopback server behind HTTP Basic auth: only a request carrying the
+// credential is served, anything else gets a 401 challenge.
+async function basicAuthServer() {
+	const token = `Basic ${ENCODED}`;
+	const hits = [];
+	const server = createServer((req, res) => {
+		hits.push(req.headers.authorization ?? null);
+		if (req.headers.authorization !== token) {
+			res.writeHead(401, { "www-authenticate": 'Basic realm="mcp test"', "content-type": "text/html" });
+			res.end("<!doctype html><title>401</title><body><h1>Unauthorized</h1></body>");
+			return;
+		}
+		res.writeHead(200, { "content-type": "text/html" });
+		res.end('<!doctype html><title>Gated</title><body><h1>Behind Basic auth</h1><a href="/next">Next</a></body>');
+	});
+	const { origin, close } = await listen(server);
+	return { origin, hits, close };
+}
+
+test("fetch_page and fetch_links read a page behind HTTP Basic auth with http_auth; a wrong password is a tool error", opts, async () => {
+	const site = await basicAuthServer();
+	try {
+		const page = await callTool("fetch_page", {
+			url: `${site.origin}/page`,
+			http_auth: { username: "alice", password: SECRET },
+		});
+		assert.equal(page.isError, undefined, text(page));
+		assert.match(text(page), /Behind Basic auth/);
+		assert.equal(page._meta.status, 200);
+		assert.equal(page.content.length, 1);
+
+		const links = await callTool("fetch_links", {
+			url: `${site.origin}/page`,
+			http_auth: { username: "alice", password: SECRET },
+		});
+		assert.equal(links.isError, undefined, text(links));
+		assert.match(text(links), new RegExp(`^${site.origin.replaceAll(".", "\\.")}/next\tNext`));
+		noCredential(JSON.stringify(page), JSON.stringify(links));
+		// Per fetch, robots.txt then the page, each challenged and then
+		// credentialed: two fetches, four pairs.
+		const token = `Basic ${ENCODED}`;
+		assert.deepEqual(site.hits, [null, token, null, token, null, token, null, token]);
+
+		site.hits.length = 0;
+		const rejected = await callTool("fetch_links", {
+			url: `${site.origin}/page`,
+			http_auth: { username: "alice", password: "not-it" },
+		});
+		assert.equal(rejected.isError, true);
+		assert.match(text(rejected), /rejected the HTTP Basic credentials \(HTTP 401 from/);
+		noCredential(JSON.stringify(rejected));
+		// The wrong credential went out the same way, once per request, and
+		// the refusal came back as an error, not as the 401 page's text.
+		const wrong = `Basic ${Buffer.from("alice:not-it").toString("base64")}`;
+		assert.deepEqual(site.hits, [null, wrong, null, wrong]);
+	} finally {
+		await site.close();
+	}
 });
 
 // --- truncation -------------------------------------------------------------

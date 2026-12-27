@@ -25,12 +25,14 @@ import {
 	summarize,
 	whyNoneLeft,
 } from "./cookies.mjs";
+import { parseHttpAuthText } from "./httpauth.mjs";
 import {
 	DEFAULT_MIN_INTERVAL_MS,
 	MAX_MIN_INTERVAL_MS,
 	validateMinInterval,
 } from "./pacing.mjs";
 import {
+	AuthRejectedError,
 	AuthWallError,
 	BlockedError,
 	BudgetError,
@@ -114,10 +116,13 @@ Options:
       --har <file>         Write a HAR 1.2 network trace to this file.
                             It records cookie headers, values included, for
                             any fetch that sends cookies (--cookies or
-                            --profile)
+                            --profile), and the Authorization header of a
+                            fetch that signs in with --http-auth-file
       --har-omit-content   Record HAR metadata only, no response bodies
-                            (cookie headers and values are still recorded)
-      --har-redact         Redact cookie and credential header values in the HAR
+                            (cookie and Authorization headers and values are
+                            still recorded)
+      --har-redact         Redact cookie and Authorization header values in
+                            the HAR
       --executable-path <p>  Chromium binary to use
       --screenshot <file>  Also write a PNG screenshot to this path
       --full-page          Screenshot the whole scroll height
@@ -167,6 +172,15 @@ Options:
                             --profile/$TRAWL_PROFILE_DIR: use cookies import
                             to keep them. The robots.txt request carries
                             the ones that match it.
+      --http-auth-file <f>  Sign in with HTTP Basic auth for this one fetch.
+                            The file — or "-" for stdin — holds
+                            "username:password" on its first line, so the
+                            password never goes in argv. Sent only to the
+                            URL's own origin, and only when it asks; never to
+                            a site the page redirects to or loads from, and
+                            never stored (not in --profile either). A
+                            rejected login exits 6. --har records the header
+                            unless --har-redact
       --no-auth-check      Skip login-wall detection (see exit code 3 below)
   -S, --show-status        Print HTTP status + final URL to stderr
   -h, --help               Show this help
@@ -227,8 +241,9 @@ blocked — a main-frame 403, or a served-with-200 challenge, is refused with
 nothing on stdout and any --output file untouched, 3 page appears to be
 behind a login wall (see --no-auth-check / trawl login), 4 origin is cooling
 down after a block (see --ignore-cooldown), 5 origin used up its page budget
-(see --ignore-budget), 1 usage or runtime error (including an unwritable
-budget state).
+(see --ignore-budget), 6 the site rejected the HTTP Basic credentials from
+--http-auth-file (nothing on stdout), 1 usage or runtime error (including an
+unwritable budget state).
 `;
 
 const FLAG_ALIASES = {
@@ -262,6 +277,7 @@ const VALUED = new Set([
 	"--scroll",
 	"--max-scrolls",
 	"--cookies",
+	"--http-auth-file",
 	"--domain",
 	"--allow",
 ]);
@@ -484,6 +500,13 @@ export async function main(argv, deps = {}) {
 		profileDir,
 		stderr: deps.stderr ?? ((s) => process.stderr.write(s)),
 	});
+	// Last of the up-front checks, since reading `-` waits on stdin: every
+	// malformed flag has been refused before the caller feeds it a password.
+	const httpAuth = await loadHttpAuth(args, {
+		stderr: deps.stderr ?? ((s) => process.stderr.write(s)),
+		stdin: deps.stdin,
+		read: deps.readFileSync,
+	});
 
 	const result = await (deps.render ?? render)(args._[0], {
 		format,
@@ -513,6 +536,7 @@ export async function main(argv, deps = {}) {
 		// used) to pick the saved session back up.
 		profileDir,
 		...(cookies ? { cookies } : {}),
+		...(httpAuth ? { httpAuth } : {}),
 		authCheck: !args["--no-auth-check"],
 		pacing: !args["--no-pacing"],
 		ignoreCooldown: args["--ignore-cooldown"] === true,
@@ -644,6 +668,67 @@ function robotsOmitted(args, cookies) {
 	return robotsCookieHeader(cookies, `${target.origin}/robots.txt`).omitted;
 }
 
+// `trawl <url> --http-auth-file <file>` (#245): HTTP Basic credentials for
+// this one fetch, as `{ username, password }` for render()'s `httpAuth`. The
+// password never goes in argv: it is read here, from the file or — for "-" —
+// from stdin, after every other flag check and before render(), so a file
+// that cannot be read or holds nothing usable exits 1 before any request is
+// made, robots.txt included, and before a browser starts. No message quotes
+// the file: what is wrong is said in fixed text.
+//
+// The HAR is the one place the credential is kept (the same-origin requests
+// after the sign-in carry the header up front), so `--har` without
+// `--har-redact` warns, as `--cookies` does: always, naming the HAR file.
+//
+// `stdin` and `read` are seams; the CLI entry point passes neither.
+async function loadHttpAuth(args, { stderr, stdin = process.stdin, read = readFileSync }) {
+	const file = args["--http-auth-file"];
+	if (file === undefined) return undefined;
+	if (!file) throw new Error('--http-auth-file expects a file, or - for stdin');
+	let text;
+	if (file === "-") {
+		text = await readAll(stdin);
+	} else {
+		try {
+			text = read(file, "utf8");
+		} catch (err) {
+			throw new Error(
+				`cannot read HTTP auth file ${file}${err?.code ? ` (${err.code})` : ""}`,
+			);
+		}
+	}
+	const httpAuth = parseHttpAuthText(text);
+	const har = args["--har"];
+	if (har && !args["--har-redact"]) {
+		stderr(
+			`trawl: warning: --har records the Authorization header, value included; ` +
+				`${har} will contain the HTTP Basic credentials from --http-auth-file ` +
+				"(add --har-redact to redact them)\n",
+		);
+	}
+	return httpAuth;
+}
+
+// All of a stream, as text; one that has already ended resolves at once. An
+// object-mode stream (a test's) takes no encoding and yields strings already.
+function readAll(stream) {
+	return new Promise((resolve, reject) => {
+		if (stream.readableEnded) {
+			resolve(String(stream.read() ?? ""));
+			return;
+		}
+		let text = "";
+		const done = () => resolve(text);
+		if (!stream.readableObjectMode) stream.setEncoding("utf8");
+		stream.on("data", (chunk) => {
+			text += chunk;
+		});
+		stream.once("end", done);
+		stream.once("close", done);
+		stream.once("error", reject);
+	});
+}
+
 // The option loop for `trawl login` and `trawl cookies import`, which each
 // bring their own flag sets; `hint` appends advice to an unknown-option error.
 function parseSubcommandArgs(argv, { command, valued, booleans, hint = () => "" }) {
@@ -677,6 +762,9 @@ const LOGIN_BOOLEAN = new Set(["--help"]);
 function loginOptionHint(key) {
 	if (key === "--cookies") {
 		return ' (to keep cookies in a profile use "trawl cookies import")';
+	}
+	if (key === "--http-auth-file") {
+		return " (HTTP Basic credentials are for one fetch: trawl <url> --http-auth-file <file>)";
 	}
 	if (COOKIE_FILTER_FLAGS.includes(key)) {
 		return ' (only valid next to --cookies on a fetch, or with "trawl cookies import")';
@@ -1175,15 +1263,19 @@ if (isMainModule()) {
 		// budget.
 		// A block (a 403 denial, or a served-with-200 challenge) keeps curl
 		// --fail's 22 for the HTTP-level failure, with nothing on stdout.
+		// And a rejected HTTP Basic login is its own code too: the fix is the
+		// credential, not a `trawl login` session (3) or a wait (4, 5).
 		process.exitCode =
 			err instanceof BlockedError
 				? 22
 				: err instanceof AuthWallError
 					? 3
-					: err instanceof CooldownError
-						? 4
-						: err instanceof BudgetError
-							? 5
-							: 1;
+					: err instanceof AuthRejectedError
+						? 6
+						: err instanceof CooldownError
+							? 4
+							: err instanceof BudgetError
+								? 5
+								: 1;
 	}
 }
