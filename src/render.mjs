@@ -662,17 +662,6 @@ export async function defaultUserAgent() {
 	return cachedUserAgent;
 }
 
-// robots.txt only means something over http(s). `file:` (and anything else)
-// has no origin to fetch a robots.txt from, so the check is skipped entirely.
-function isHttpUrl(url) {
-	try {
-		const { protocol } = new URL(url);
-		return protocol === "http:" || protocol === "https:";
-	} catch {
-		return false;
-	}
-}
-
 // Readability ships a browser-ready build alongside its Node entry point; we
 // inject that file into the page rather than pulling a second DOM
 // implementation (jsdom) into Node just to re-parse markup Chromium already
@@ -905,7 +894,7 @@ export async function render(url, options = {}) {
 		opts.httpAuth === undefined || opts.httpAuth === null
 			? null
 			: normalizeHttpAuth(opts.httpAuth);
-	if (httpAuth && !isHttpUrl(url)) {
+	if (httpAuth && stateOrigin(url) === null) {
 		throw new Error("httpAuth needs an http(s) URL: the credential is bound to the URL's origin");
 	}
 
@@ -1003,7 +992,7 @@ export async function render(url, options = {}) {
 	// Crawl-delay apply; one that answers `401` again is a 4xx, so allowed.
 	const authorization = httpAuth ? basicAuthorization(httpAuth) : undefined;
 	const strictRobots = opts.respectRobots === true;
-	const robotsCheck = isHttpUrl(url);
+	const robotsCheck = origin !== null;
 	const robotsViaProfile = robotsCheck && Boolean(opts.profileDir);
 	const checkRobots = async ({ fetch, cookie, sentCookies, profile = false }) => {
 		const verdict = await checkRobotsAllowed(url, {

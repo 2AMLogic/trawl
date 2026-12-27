@@ -31,6 +31,7 @@ import {
 	MAX_MIN_INTERVAL_MS,
 	validateMinInterval,
 } from "./pacing.mjs";
+import { stateOrigin } from "./state.mjs";
 import {
 	AuthRejectedError,
 	AuthWallError,
@@ -658,14 +659,9 @@ function loadFetchCookies(args, { profileDir, stderr }) {
 // fetched. Today `browserWouldReject` already skips every such cookie, so
 // this only speaks up should the two rules ever drift apart.
 function robotsOmitted(args, cookies) {
-	let target;
-	try {
-		target = new URL(args._[0]);
-	} catch {
-		return [];
-	}
-	if (target.protocol !== "http:" && target.protocol !== "https:") return [];
-	return robotsCookieHeader(cookies, `${target.origin}/robots.txt`).omitted;
+	const site = stateOrigin(args._[0]);
+	if (site === null) return [];
+	return robotsCookieHeader(cookies, `${site}/robots.txt`).omitted;
 }
 
 // `trawl <url> --http-auth-file <file>` (#245): HTTP Basic credentials for
@@ -840,7 +836,7 @@ export async function runLogin(argv, deps = {}) {
 	if (args._.length > 1) {
 		throw new Error(`Expected one URL, got ${args._.length}: ${args._.join(" ")}`);
 	}
-	if (!isHttpUrl(origin)) {
+	if (stateOrigin(origin) === null) {
 		throw new Error(
 			`trawl login needs an http: or https: URL, e.g. trawl login https://example.com; got "${origin}"`,
 		);
@@ -911,15 +907,6 @@ export async function runLogin(argv, deps = {}) {
 
 	stderr(`Session saved to ${profileDir}\n`);
 	return 0;
-}
-
-function isHttpUrl(url) {
-	try {
-		const { protocol } = new URL(url);
-		return protocol === "http:" || protocol === "https:";
-	} catch {
-		return false;
-	}
 }
 
 async function closeContext(context) {
