@@ -9,6 +9,11 @@ Maintained by the Loom Guide role; entries are appended automatically.
 
 ## Entries
 
+### 2026-12-27
+
+- **PR #248**: feat: read sites behind HTTP Basic auth with a one-fetch credential
+- **Issue #245** (closed): Read sites behind HTTP Basic authentication, without putting the password in argv
+
 ### 2026-12-25
 
 - **PR #243**: feat: cancel a render with an AbortSignal; stop MCP calls on cancel or disconnect
