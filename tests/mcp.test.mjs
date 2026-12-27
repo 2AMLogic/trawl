@@ -130,6 +130,58 @@ test("rejects an unknown tool name", () => {
 	assert.throws(() => renderOptionsFor("click_button", { url: "u" }), /Unknown tool/);
 });
 
+test("fetch_links ignores a supplied format and wait_for, even invalid ones", () => {
+	for (const extra of [
+		{ format: "html" },
+		{ format: "yaml" },
+		{ format: 42 },
+		{ wait_for: ".loaded" },
+		{ wait_for: "" },
+	]) {
+		const { options } = renderOptionsFor("fetch_links", { url: "u", ...extra });
+		assert.equal(options.format, "links", JSON.stringify(extra));
+		assert.equal("waitForSelector" in options, false, JSON.stringify(extra));
+	}
+});
+
+test("reports the first fault in reading order: tool, format, url, then selector", () => {
+	assert.throws(
+		() => renderOptionsFor("click_button", { url: 42, format: "yaml" }),
+		/Unknown tool "click_button"/,
+	);
+	assert.throws(
+		() => renderOptionsFor("fetch_page", { format: "yaml" }),
+		/Unknown format "yaml"/,
+	);
+	assert.throws(
+		() => renderOptionsFor("fetch_page", { url: 42, format: 42 }),
+		/"format" must be a non-empty string/,
+	);
+	for (const name of ["fetch_page", "fetch_links"]) {
+		assert.throws(() => renderOptionsFor(name, { selector: "" }), /"url" is required/, name);
+		assert.throws(
+			() => renderOptionsFor(name, { url: 42, selector: "" }),
+			/"url" must be a non-empty string/,
+			name,
+		);
+	}
+	assert.throws(
+		() => renderOptionsFor("fetch_page", { url: "u", selector: "", wait_for: "" }),
+		/"selector" must be a non-empty string/,
+	);
+});
+
+test("a bare call maps url, format and selector, and waitForSelector only for fetch_page", () => {
+	assert.deepEqual(renderOptionsFor("fetch_page", { url: "https://example.com" }), {
+		url: "https://example.com",
+		options: { format: "text", selector: undefined, waitForSelector: undefined },
+	});
+	assert.deepEqual(renderOptionsFor("fetch_links", { url: "https://example.com" }), {
+		url: "https://example.com",
+		options: { format: "links", selector: undefined },
+	});
+});
+
 test("callTool passes the mapped options through to render", async () => {
 	const render = stubRender("hello");
 	const result = await callTool(

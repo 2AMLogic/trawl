@@ -460,38 +460,29 @@ function httpAuthFor(args) {
 // Map an MCP tool call's arguments onto `render()`'s options. Kept separate
 // from the handlers so the mapping is unit-testable without a browser.
 export function renderOptionsFor(name, args = {}) {
-	if (name === "fetch_links") {
-		return {
-			url: requireString(args, "url", { required: true }),
-			options: {
-				format: "links",
-				selector: requireString(args, "selector"),
-				...loadControlsFor(args),
-				...scrollControlsFor(args),
-				...httpAuthFor(args),
-			},
-		};
+	if (name !== "fetch_page" && name !== "fetch_links") {
+		throw new Error(`Unknown tool "${name}"`);
 	}
-	if (name === "fetch_page") {
-		const format = requireString(args, "format") ?? "text";
-		if (!FORMATS.includes(format)) {
-			throw new Error(
-				`Unknown format "${format}" (expected one of: ${FORMATS.join(", ")})`,
-			);
-		}
-		return {
-			url: requireString(args, "url", { required: true }),
-			options: {
-				format,
-				selector: requireString(args, "selector"),
+	const format =
+		name === "fetch_page" ? requireString(args, "format") ?? "text" : "links";
+	if (!FORMATS.includes(format)) {
+		throw new Error(
+			`Unknown format "${format}" (expected one of: ${FORMATS.join(", ")})`,
+		);
+	}
+	return {
+		url: requireString(args, "url", { required: true }),
+		options: {
+			format,
+			selector: requireString(args, "selector"),
+			...(name === "fetch_page" && {
 				waitForSelector: requireString(args, "wait_for"),
-				...loadControlsFor(args),
-				...scrollControlsFor(args),
-				...httpAuthFor(args),
-			},
-		};
-	}
-	throw new Error(`Unknown tool "${name}"`);
+			}),
+			...loadControlsFor(args),
+			...scrollControlsFor(args),
+			...httpAuthFor(args),
+		},
+	};
 }
 
 // A single bad call must not take down the stdio server for the rest of the
