@@ -9,6 +9,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **HTTP Basic auth for one fetch: `--http-auth-file`, `{ httpAuth }` and MCP
+  `http_auth` (#245).** A site that answers `401` with a
+  `WWW-Authenticate: Basic` challenge can now be read. The CLI reads
+  `username:password` from a file or from stdin (`-`), so the password never
+  goes in argv; the library takes `{ httpAuth: { username, password } }` and
+  both MCP tools take `http_auth`. The credential is bound to the origin of
+  the URL asked for and is sent only when that origin asks for it — the first
+  request goes without it, as a browser's does — so a redirect to another
+  origin, or a subresource loaded from one, gets nothing, on any retry. The
+  `robots.txt` request to the same origin follows the same rule, so a
+  `robots.txt` behind the same Basic auth is read and its rules and
+  `Crawl-delay` apply. Nothing is stored — not in a browser profile, the
+  cookie store or the state directory — and a later fetch without the
+  credential is challenged again. When the credentialed origin answers `401`
+  to the credentialed request, `render()` rejects with the new exported
+  `AuthRejectedError`, the CLI exits with the new **exit code 6** and nothing
+  on stdout, and an MCP tool call returns an error, whether or not the `401`
+  page has a sign-in form. A `401` that did not reject supplied credentials
+  is unchanged. trawl's own output never contains the password or its
+  `Authorization` value; an unredacted `--har` can, since the later
+  same-origin requests carry the header up front: `--http-auth-file` with
+  `--har` warns, and `--har-redact` blanks the value. Digest, NTLM and
+  Negotiate are not supported.
 - **`render()` takes a `signal` to cancel a call (#233).** Aborting it ends
   the pacing, `Crawl-delay`, `robots.txt`, navigation, selector, settle, click
   and scroll waits, closes the browser, and rejects with the new exported

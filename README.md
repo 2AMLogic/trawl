@@ -76,10 +76,13 @@ trawl mcp                  Serve fetch_page/fetch_links over MCP (stdio)
       --har <file>         Write a HAR 1.2 network trace to this file.
                             It records cookie headers, values included, for
                             any fetch that sends cookies (--cookies or
-                            --profile)
+                            --profile), and the Authorization header of a
+                            fetch that signs in with --http-auth-file
       --har-omit-content   Record HAR metadata only, no response bodies
-                            (cookie headers and values are still recorded)
-      --har-redact         Redact cookie and credential header values in the HAR
+                            (cookie and Authorization headers and values are
+                            still recorded)
+      --har-redact         Redact cookie and Authorization header values in
+                            the HAR
       --executable-path <p>  Chromium binary to use
       --screenshot <file>  Also write a PNG screenshot to this path
       --full-page          Screenshot the whole scroll height
@@ -129,6 +132,15 @@ trawl mcp                  Serve fetch_page/fetch_links over MCP (stdio)
                             --profile/$TRAWL_PROFILE_DIR: use cookies import
                             to keep them. The robots.txt request carries
                             the ones that match it.
+      --http-auth-file <f>  Sign in with HTTP Basic auth for this one fetch.
+                            The file — or "-" for stdin — holds
+                            "username:password" on its first line, so the
+                            password never goes in argv. Sent only to the
+                            URL's own origin, and only when it asks; never to
+                            a site the page redirects to or loads from, and
+                            never stored (not in --profile either). A
+                            rejected login exits 6. --har records the header
+                            unless --har-redact
       --no-auth-check      Skip login-wall detection (see "Auth walls" below)
   -S, --show-status        Print HTTP status + final URL to stderr
   -h, --help               Show this help
@@ -300,14 +312,18 @@ fetch that sends cookies — with `--cookies` or from a `--profile` — the HAR
 file holds those cookie values in plain text, sign-in cookies too, and
 `--har-omit-content` does not remove them. Treat such a HAR like the cookie
 file itself. `--cookies` together with `--har` prints a warning saying so (omitted
-when `--har-redact` is also given).
+when `--har-redact` is also given). A fetch behind HTTP Basic auth
+(`--http-auth-file`) can put its `Authorization` header in the HAR the same
+way: once the origin has accepted the sign-in, the later requests the page
+makes to it carry the header up front. `--http-auth-file` together with
+`--har` warns in the same way.
 The `robots.txt` request is not in the HAR on either path: it is made outside
 the browser, with the cookies that match it (from `--cookies`, or from the
 `--profile` jar).
 
 Pass `--har-redact` before sharing one: it replaces the values of those, plus
 `Authorization` and `Proxy-Authorization` headers, with `[redacted]` (names
-are kept). URL query tokens, request bodies and response bodies are not
+are kept), so it is what blanks an HTTP Basic credential's token too. URL query tokens, request bodies and response bodies are not
 touched, so a page that echoes a cookie or token in its own content still has
 it in the HAR (`--har-omit-content` drops response bodies). If the
 redaction fails, the HAR file is deleted and the run exits non-zero rather
@@ -333,8 +349,9 @@ page appears to be behind a login wall (see "Auth walls" below), `4` the
 origin is cooling down after a block (403/429/503 or a challenge) and nothing
 was requested (see [Etiquette](#etiquette); `--ignore-cooldown` overrides),
 `5` the origin has exhausted its hourly or daily page budget (see
-`--ignore-budget`), `1` usage or runtime error (including an unwritable
-budget state).
+`--ignore-budget`), `6` the site rejected the HTTP Basic credentials from
+`--http-auth-file` (nothing on stdout), `1` usage or runtime error
+(including an unwritable budget state).
 
 ### Auth walls & signed-in sessions
 
@@ -538,7 +555,92 @@ known error code (`ECONNREFUSED`, `UND_ERR_SOCKET`, `ENOTFOUND`, ...) or says
 `request failed`; it never repeats the underlying error's text, which can
 quote the header.
 
-`--cookies` is a CLI flag only: the MCP server's tools take no cookies.
+`--cookies` is a CLI flag only: the MCP server's tools take no cookies (they
+do take HTTP Basic credentials, as `http_auth`; see
+[As an MCP server](#as-an-mcp-server)).
+
+#### HTTP Basic authentication
+
+Some sites — a staging server, a preview deployment, an internal docs host —
+sit behind HTTP Basic auth: the server answers `401` with a
+`WWW-Authenticate: Basic` challenge, and sends the page only to a request
+that carries a username and password. For one fetch, give trawl the pair in a
+file or on stdin, so the password never goes in argv, where `ps` and the
+shell history would show it:
+
+```sh
+printf '%s\n' 'alice:s3cret' > ~/.trawl/staging-auth && chmod 600 ~/.trawl/staging-auth
+trawl https://staging.example.com/ --http-auth-file ~/.trawl/staging-auth
+printf '%s\n' 'alice:s3cret' | trawl https://staging.example.com/ --http-auth-file -
+```
+
+The file holds `username:password` on its first line. The text after the
+first `:` is the password, colons included; no `:` means an empty password.
+Whitespace around the line, a UTF-8 BOM and anything after the first line are
+ignored. A file that cannot be read, is empty, or holds a control character
+(a binary or UTF-16 file, say) is a usage error (exit `1`) before any request
+is made — `robots.txt` included — and before a browser starts; the message
+says what is wrong without quoting the file. `-` reads the same line from
+stdin up to EOF. It is meant for a pipe (`pass show staging | trawl <url>
+--http-auth-file -`): at a terminal with nothing piped in it waits for Ctrl-D,
+and the terminal echoes whatever is typed. Every other flag is checked before
+stdin is read.
+
+How the credential is sent:
+
+- **Only when the origin asks, and only to it.** The credential is bound to
+  the origin of the URL you passed (scheme, host and port). The first request
+  goes without it, as a browser's and `curl -u` do; a `Basic` challenge from
+  that origin is answered with it, once. A redirect to another origin, or a
+  subresource the page loads from one, gets nothing — even when that site
+  issues a `Basic` challenge of its own, on any retry. An origin that never
+  challenges never sees the password.
+- **`robots.txt` too.** The `robots.txt` request trawl makes to the same
+  origin follows the same rule: sent without the credential, and retried once
+  with it when that origin answers `401` with a `Basic` challenge. A site
+  whose whole server, `robots.txt` included, is behind Basic auth is read as
+  a browser would: its rules and `Crawl-delay` apply, in `--respect-robots`
+  mode too. A `robots.txt` that answers `401` again is a 4xx, which RFC 9309
+  treats as "no robots.txt", so the read goes on. A challenge from another
+  origin (after a redirect) is not answered, and neither is a `401` that
+  does not offer `Basic`.
+- **Nothing is stored.** The pair lives for the one fetch: not in a browser
+  profile, not in the cookie store, not under `$TRAWL_STATE_DIR`. A second
+  fetch of the same URL without `--http-auth-file` gets the `401` again, and
+  so does one through a `--profile` that an authenticated fetch just used.
+  The two flags may be combined; the profile keeps no trace of the pair.
+- **Diagnostics carry no credential.** trawl's own output — the `-S` status
+  line, the rejected-login message, malformed-input errors, MCP results and
+  metadata — never contains the password or its encoded `Authorization`
+  value. The one exception is a HAR you ask for: after the sign-in, the
+  later same-origin requests the page makes carry the header up front, and
+  `--har` records it, value included. `--http-auth-file` with `--har` warns
+  on stderr; `--har-redact` blanks the value (see [HAR capture](#har-capture)).
+
+A **rejected login** is reported for what it is. When the credentialed origin
+answers `401` to the request that carried the credentials, trawl exits with
+**exit code `6`**, nothing on stdout and any `--output` file untouched, rather
+than printing the server's refusal page as if it were the content:
+
+```console
+$ trawl https://staging.example.com/ --http-auth-file ~/.trawl/staging-auth
+trawl: the site rejected the HTTP Basic credentials (HTTP 401 from
+       https://staging.example.com). Nothing was read: check the username and
+       password. If the site signs in through an HTML form rather than HTTP
+       Basic auth, use `trawl login <origin> --profile <dir>` and --profile
+       <dir> instead.
+```
+
+That is distinct from **exit code `3`**: a login wall is trawl guessing, from
+the shape of a rendered page, that a person needs to sign in; here the server
+has said the credentials were no good, and trawl reports it whether or not
+the `401` page has a sign-in form. A `401` that is *not* a rejection of
+credentials you supplied keeps its treatment: without `--http-auth-file`, or
+from an origin the credential was never sent to, a `401` page is an error
+response (exit `22`), or a login wall (exit `3`) if it has a password form.
+
+Only HTTP Basic auth is supported. Digest, NTLM and Negotiate are not, nor is
+filling in an HTML sign-in form — for that, `trawl login` with a profile.
 
 ### As a library
 
@@ -569,6 +671,29 @@ rendered page looks like a login wall — pass `{ authCheck: false }` to skip
 the check. Pass `{ profileDir: "<dir>" }` to render through a persistent
 browser profile instead of a fresh one each call, the library equivalent of
 `--profile`.
+
+`{ httpAuth: { username, password } }` is the library side of
+`--http-auth-file`: HTTP Basic credentials for one fetch, bound to the origin
+of the URL you pass and sent only when that origin asks for them. Nothing is
+stored, not with `profileDir` either (see
+[HTTP Basic authentication](#http-basic-authentication)). When that origin
+answers `401` to the credentialed request, `render()` rejects with an
+`AuthRejectedError` (exported; `err.name === "AuthRejectedError"`, with
+`url`, `origin` and `status` `401`) instead of returning the refusal page,
+whether or not it has a sign-in form:
+
+```js
+import { render } from "@rjwalters/trawl";
+
+const { body } = await render("https://staging.example.com/", {
+  httpAuth: { username: "alice", password: process.env.STAGING_PASSWORD },
+});
+```
+
+A malformed pair — a missing part, a control character, a `:` in the
+username, two empty strings — rejects before any budget, network or browser
+work, and so does a non-`http(s)` URL with one; neither message contains the
+credential.
 
 `{ cookies: [...] }` is the library side of `--cookies`: Playwright cookie
 objects (`name`, `value`, `domain`, `path`, `expires`, `httpOnly`, `secure`),
@@ -721,11 +846,23 @@ talked into pressing things on it.
 
 | Tool | Arguments |
 | --- | --- |
-| `fetch_page` | `url`, `format?` (`text`\|`html`\|`links`\|`title`\|`markdown`), `selector?`, `wait_for?`, `wait_until?` (`load`\|`domcontentloaded`\|`networkidle`), `settle_ms?`, `timeout_ms?`, `scroll?`, `max_scrolls?`, `respect_robots?` |
-| `fetch_links` | `url`, `selector?`, `wait_until?` (`load`\|`domcontentloaded`\|`networkidle`), `settle_ms?`, `timeout_ms?`, `scroll?`, `max_scrolls?`, `respect_robots?` |
+| `fetch_page` | `url`, `format?` (`text`\|`html`\|`links`\|`title`\|`markdown`), `selector?`, `wait_for?`, `wait_until?` (`load`\|`domcontentloaded`\|`networkidle`), `settle_ms?`, `timeout_ms?`, `scroll?`, `max_scrolls?`, `respect_robots?`, `http_auth?` (`{ username, password }`) |
+| `fetch_links` | `url`, `selector?`, `wait_until?` (`load`\|`domcontentloaded`\|`networkidle`), `settle_ms?`, `timeout_ms?`, `scroll?`, `max_scrolls?`, `respect_robots?`, `http_auth?` (`{ username, password }`) |
 
 `respect_robots` is a boolean and defaults to false: `robots.txt` is advisory.
 Set it to `true` for strict mode (see [Etiquette](#etiquette)).
+
+`http_auth` is `{ username, password }`: an HTTP Basic login for that one
+fetch, sent only to the origin of `url` and only when that origin asks (see
+[HTTP Basic authentication](#http-basic-authentication)). It stays within
+what the tools already do — they fetch the URL you name — so there is no file
+argument a caller could point at a path of its choosing; the pair itself is
+the only input. That means the password travels in the tool call's arguments,
+over the MCP transport between the client and this server, and a client may
+keep its tool-call arguments in a transcript, history or log, where the model
+can read them too. For a long-lived secret prefer the CLI's
+`--http-auth-file`, which reads it from a file or stdin. A rejected login is a
+tool error that says so, with no page text beside it.
 
 `fetch_links` exists separately so an agent can crawl without pulling whole
 page bodies into its context. Both tools take the load controls the CLI
@@ -792,8 +929,9 @@ and scroll steps, paces requests across runs, caps each origin with a shared
 page budget, and backs off politely on blocks (403/429/503, and challenge
 pages served with 200).
 Browser profiles (`trawl login`, `--profile`) carry authenticated sessions
-across runs, and cookies can be imported from a captured HAR for replay,
-with opt-in redaction of the HAR itself. See [CHANGELOG.md](CHANGELOG.md) for what has shipped and
+across runs, cookies can be imported from a captured HAR for replay, and a
+page behind HTTP Basic auth can be read with a one-fetch credential
+(`--http-auth-file`), with opt-in redaction of the HAR itself. See [CHANGELOG.md](CHANGELOG.md) for what has shipped and
 [ROADMAP.md](ROADMAP.md) for what's next; the
 [issues](https://github.com/2AMLogic/trawl/issues) are the day-to-day
 tracker.
@@ -839,7 +977,12 @@ default rather than asking you to promise you will.
   with `--cookies`, the ones that match `<origin>/robots.txt` (see
   [Cookies for a single fetch](#cookies-for-a-single-fetch)); with
   `--profile`, the ones the profile's cookie jar holds for
-  `<origin>/robots.txt`. On both paths trawl makes that request itself
+  `<origin>/robots.txt`. With `--http-auth-file`, a `Basic` challenge from
+  this same origin is answered with the HTTP Basic credential: the request is
+  sent without it first, then retried once with the `Authorization` header,
+  like a redirect hop (see
+  [HTTP Basic authentication](#http-basic-authentication)); a challenge from
+  another origin is not. On both paths trawl makes that request itself
   (Node's `fetch`), not the browser, with the cookies in a `Cookie` header:
   a redirect to another origin (another host or port, or `http` to `https`)
   drops the header, so a cookie-gated `robots.txt` reached through, say, an
@@ -893,7 +1036,8 @@ default rather than asking you to promise you will.
   - *What is paced:* the `robots.txt` request, the page navigation, and the
     `domcontentloaded` retry after a `networkidle` timeout. Not paced: the
     page's own subresources (scripts, images, XHR), redirects the browser
-    follows, and `trawl login`.
+    follows, the HTTP Basic retry of a challenged request (a second attempt
+    of the same one, like a redirect), and `trawl login`.
   - *Where state lives:* `$TRAWL_STATE_DIR`, else
     `${XDG_CACHE_HOME:-~/.cache}/trawl/pacing/` — one small JSON file per
     origin (named by a hash of the origin) holding only the last request
