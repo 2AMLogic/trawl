@@ -2,7 +2,7 @@
 // Content-Type, or anything sent with Content-Disposition: attachment.
 // Chromium starts a download instead of a navigation, and render() reports
 // that as a DownloadError built from the response — the content type, the
-// size when the server declares it, and a curl command for the file — on the
+// size when the server declares it, and how to get the file — on the
 // library, the CLI (exit code 7) and the MCP tools alike. Nothing is
 // downloaded. The message alone is unit-tested without Chromium; the
 // render(), bin and MCP paths need one and skip without it.
@@ -58,10 +58,10 @@ const ATTACH = { "content-disposition": "attachment" };
 const ATTACHED = "<!doctype html><title>Report</title><p>an HTML page sent as a file</p>";
 
 // The message of a download whose response said only what is listed.
-const message = (details, url, redirected = false) =>
-	`the URL ${redirected ? "redirects to a download" : "is a download"}, not a page` +
-	` (${details}), so there is nothing to render. Fetch the file directly instead, ` +
-	`for example: \`curl -LO "${url}"\``;
+const message = (details, redirected = false) =>
+	`the URL ${redirected ? "redirects to a download" : "is a download"}` +
+	(details ? ` (${details})` : "") +
+	", so fetch the file directly from the URL you requested.";
 
 const send = (type, body, headers = {}) => (_req, res) => {
 	res.writeHead(200, { "content-type": type, ...headers });
@@ -97,7 +97,7 @@ const notCache = (files) => files.filter(([file]) => !/[/\\](Cache|Code Cache)[/
 
 // --- the message, without a browser -----------------------------------------
 
-test("DownloadError names the content type and the declared size, and suggests curl", () => {
+test("DownloadError names the content type and the declared size, and suggests a direct fetch", () => {
 	const err = new DownloadError({
 		url: "https://x.test/report.pdf",
 		status: 200,
@@ -105,7 +105,7 @@ test("DownloadError names the content type and the declared size, and suggests c
 	});
 	assert.ok(err instanceof Error);
 	assert.equal(err.name, "DownloadError");
-	assert.equal(err.message, message("application/pdf, 1.2 MB", "https://x.test/report.pdf"));
+	assert.equal(err.message, message("application/pdf, 1.2 MB"));
 	assert.equal(err.url, "https://x.test/report.pdf");
 	assert.equal(err.status, 200);
 	assert.equal(err.contentType, "application/pdf");
@@ -130,14 +130,14 @@ test("an unknown size is left out, never shown as 0 or undefined", () => {
 		assert.equal(err.size, null, `content-length ${JSON.stringify(contentLength)}`);
 		assert.equal(
 			err.message,
-			message("application/pdf", "https://x.test/doc.pdf"),
+			message("application/pdf"),
 			`content-length ${JSON.stringify(contentLength)}`,
 		);
 	}
 	// A size the server does declare, as 0, is a known size.
 	const empty = new DownloadError({ headers: { "content-length": "0" } });
 	assert.equal(empty.size, 0);
-	assert.match(empty.message, /^the URL is a download, not a page \(0 bytes\)/);
+	assert.equal(empty.message, message("0 bytes"));
 });
 
 test("sizes read the way a person reads them: exact bytes, then one decimal", () => {
@@ -172,8 +172,7 @@ test("the content type is the media type alone, and no type is no type", () => {
 	}
 	assert.equal(
 		new DownloadError({ url: "https://x.test/file", status: 200 }).message,
-		"the URL is a download, not a page, so there is nothing to render. Fetch the " +
-			'file directly instead, for example: `curl -LO "https://x.test/file"`',
+		message(),
 	);
 });
 
@@ -189,14 +188,14 @@ test("Content-Disposition: attachment is named, as the one way an HTML body is a
 	});
 	assert.equal(
 		attached.message,
-		message("text/html, 345 bytes, Content-Disposition: attachment", "https://x.test/report"),
+		message("text/html, 345 bytes, Content-Disposition: attachment"),
 	);
 	// `inline` is not what makes it a download: not named.
 	const inline = new DownloadError({
 		url: "https://x.test/doc.pdf",
 		headers: { "content-type": "application/pdf", "content-disposition": "inline" },
 	});
-	assert.equal(inline.message, message("application/pdf", "https://x.test/doc.pdf"));
+	assert.equal(inline.message, message("application/pdf"));
 });
 
 test("an error status is named; a 2xx is not", () => {
@@ -206,12 +205,12 @@ test("an error status is named; a 2xx is not", () => {
 		headers: { "content-type": "application/octet-stream", "content-length": "14" },
 	});
 	assert.equal(missing.status, 404);
-	assert.equal(missing.message, message("HTTP 404, application/octet-stream, 14 bytes", "https://x.test/gone.pdf"));
+	assert.equal(missing.message, message("HTTP 404, application/octet-stream, 14 bytes"));
 	const ok = new DownloadError({ url: "https://x.test/a.csv", status: 201, headers: { "content-type": "text/csv" } });
-	assert.equal(ok.message, message("text/csv", "https://x.test/a.csv"));
+	assert.equal(ok.message, message("text/csv"));
 });
 
-test("a download reached through a redirect says so, and names the download's own URL", () => {
+test("a download reached through a redirect keeps the resolved URL on the error", () => {
 	const url = "https://cdn.test/files/doc.pdf";
 	const err = new DownloadError({
 		url,
@@ -219,7 +218,7 @@ test("a download reached through a redirect says so, and names the download's ow
 		headers: { "content-type": "application/pdf" },
 		redirected: true,
 	});
-	assert.equal(err.message, message("application/pdf", url, true));
+	assert.equal(err.message, message("application/pdf", true));
 	assert.equal(err.url, url);
 });
 
@@ -238,64 +237,28 @@ test("the message carries no escape code, call log or line break, whatever the s
 	// A header that smuggles control characters is not a type or a size to quote.
 	assert.equal(err.contentType, null);
 	assert.equal(err.size, null);
-	assert.equal(
-		err.message,
-		"the URL is a download, not a page (Content-Disposition: attachment), so there " +
-			"is nothing to render. Fetch the file directly instead, for example: " +
-			'`curl -gLO "https://x.test/doc[2m.pdf"`',
-	);
-	// `err.url` is what was given; only the command line is cleaned.
+	assert.equal(err.message, message("Content-Disposition: attachment"));
 	assert.equal(err.url, "https://x.test/doc\x1b[2m\n.pdf\r");
-
-	// A URL is still usable on a command line: the characters a shell would
-	// otherwise read are escaped inside the quotes.
-	const awkward = new DownloadError({ url: 'https://x.test/a"b`c$d\\e.pdf' });
-	assert.ok(
-		awkward.message.endsWith('`curl -LO "https://x.test/a\\"b\\`c\\$d\\\\e.pdf"`'),
-		awkward.message,
-	);
 });
 
-test("the suggestion fits the URL: globbing off for brackets, no command off http(s)", () => {
-	const tail = (url) => new DownloadError({ url }).message.split("nothing to render. ")[1];
-	for (const url of ["https://x.test/e[2026].csv", "https://x.test/{a}.csv"]) {
-		assert.equal(tail(url), `Fetch the file directly instead, for example: \`curl -gLO "${url}"\``);
-	}
-	assert.equal(
-		tail("file:///tmp/a.pdf"),
-		"The file is already on this machine, so open it where it is: file:///tmp/a.pdf",
-	);
-	assert.equal(tail("data:application/zip;base64,UEs="), "Fetch the file directly instead");
-});
-
-test("a URL with credentials or a query stays on err.url, out of the message", () => {
-	const signed = "https://cdn.test/a.csv?sig=synthetic-signature";
-	for (const url of [signed, "https://user:synthetic-password@x.test/a.csv", "not a URL?sig=synthetic-signature"]) {
-		const err = new DownloadError({ url, requestedUrl: url });
-		assert.doesNotMatch(err.message, /synthetic|curl/);
-		assert.match(err.message, /using the URL you requested/);
+test("download URLs stay in err.url, including path tokens, credentials and signatures", () => {
+	for (const url of [
+		"https://cdn.test/private/synthetic-token/a.csv",
+		"https://x.test/a.csv?sig=synthetic-signature",
+		"https://user:synthetic-password@x.test/a.csv",
+		"https://x.test/e[2026].csv#synthetic-fragment",
+		"data:application/zip;base64,UEs=",
+	]) {
+		const err = new DownloadError({ url });
+		assert.equal(err.message, message());
 		assert.equal(err.url, url);
 	}
-	// A safe requested URL that redirected there is suggested in its place,
-	// without its fragment.
-	const err = new DownloadError({
-		url: signed,
-		requestedUrl: "https://x.test/reports/latest#access_token=synthetic-token",
-		redirected: true,
-	});
-	assert.doesNotMatch(err.message, /synthetic/);
-	assert.ok(err.message.endsWith('`curl -LO "https://x.test/reports/latest"`'), err.message);
-	assert.equal(err.url, signed);
 });
 
 test("with no URL to fetch, the suggestion stays generic", () => {
 	const bare = new DownloadError();
 	assert.equal(bare.name, "DownloadError");
-	assert.equal(
-		bare.message,
-		"the URL is a download, not a page, so there is nothing to render. Fetch the " +
-			"file directly instead, for example with curl",
-	);
+	assert.equal(bare.message, message());
 	assert.equal(bare.url, null);
 	assert.equal(bare.status, null);
 	assert.equal(bare.contentType, null);
@@ -320,7 +283,7 @@ test("render() rejects a PDF with DownloadError, naming the type and the size", 
 			(err) => {
 				assert.ok(err instanceof DownloadError, `expected DownloadError, got ${err}`);
 				assert.equal(err.name, "DownloadError");
-				assert.equal(err.message, message(PDF_DETAILS, `${s.origin}/doc.pdf`));
+				assert.equal(err.message, message(PDF_DETAILS));
 				assert.equal(err.url, `${s.origin}/doc.pdf`);
 				assert.equal(err.status, 200);
 				assert.equal(err.contentType, "application/pdf");
@@ -345,7 +308,7 @@ test("render() rejects a CSV, its charset parameter dropped and no size invented
 			() => render(`${s.origin}/data.csv`, { stateDir: tempDir("trawl-dl-"), minIntervalMs: 0 }),
 			(err) => {
 				assert.ok(err instanceof DownloadError, `expected DownloadError, got ${err}`);
-				assert.equal(err.message, message("text/csv", `${s.origin}/data.csv`));
+				assert.equal(err.message, message("text/csv"));
 				assert.equal(err.contentType, "text/csv");
 				assert.equal(err.size, null);
 				return true;
@@ -371,10 +334,7 @@ test("render() rejects an HTML page sent as an attachment, saying why it is a do
 				assert.ok(err instanceof DownloadError, `expected DownloadError, got ${err}`);
 				assert.equal(
 					err.message,
-					message(
-						`text/html, ${Buffer.byteLength(ATTACHED)} bytes, Content-Disposition: attachment`,
-						`${s.origin}/report`,
-					),
+					message(`text/html, ${Buffer.byteLength(ATTACHED)} bytes, Content-Disposition: attachment`),
 				);
 				return true;
 			},
@@ -384,11 +344,13 @@ test("render() rejects an HTML page sent as an attachment, saying why it is a do
 	}
 });
 
-test("a download reached through a redirect is reported at the download's URL", opts, async () => {
+test("a redirect to a private path keeps the resolved URL only on DownloadError.url", opts, async () => {
+	const destination = "/exports/synthetic-token/doc.pdf";
 	const s = await serve({
-		...pdfRoutes,
+		"/robots.txt": ROBOTS,
+		[destination]: pdfRoutes["/doc.pdf"],
 		"/redirect": (_req, res) => {
-			res.writeHead(302, { location: "/doc.pdf" });
+			res.writeHead(302, { location: destination });
 			res.end("moved");
 		},
 	});
@@ -397,8 +359,8 @@ test("a download reached through a redirect is reported at the download's URL", 
 			() => render(`${s.origin}/redirect`, { stateDir: tempDir("trawl-dl-"), minIntervalMs: 0 }),
 			(err) => {
 				assert.ok(err instanceof DownloadError, `expected DownloadError, got ${err}`);
-				assert.equal(err.message, message(PDF_DETAILS, `${s.origin}/doc.pdf`, true));
-				assert.equal(err.url, `${s.origin}/doc.pdf`);
+				assert.equal(err.message, message(PDF_DETAILS, true));
+				assert.equal(err.url, `${s.origin}${destination}`);
 				return true;
 			},
 		);
@@ -407,30 +369,42 @@ test("a download reached through a redirect is reported at the download's URL", 
 	}
 });
 
-test("a password and a redirect signature stay out of the CLI and MCP diagnostics", opts, async () => {
+test("CLI and MCP give direct-fetch advice for private redirects, credentials and a root attachment", opts, async () => {
+	const redirect = (location) => (_req, res) => {
+		res.writeHead(302, { location });
+		res.end();
+	};
 	const s = await serve({
 		...pdfRoutes,
-		"/latest": (_req, res) => {
-			res.writeHead(302, { location: "/doc.pdf?sig=synthetic-signature" });
-			res.end();
-		},
+		"/": pdfRoutes["/doc.pdf"],
+		"/private/synthetic-token/doc.pdf": pdfRoutes["/doc.pdf"],
+		"/latest": redirect("/private/synthetic-token/doc.pdf"),
+		"/Quarterly%20report": redirect("/doc.pdf?sig=synthetic-signature"),
 	});
 	const { link, cleanup } = binLink("trawl-dl-secret-");
 	const env = { TRAWL_STATE_DIR: tempDir("trawl-dl-") };
 	const withPassword = `${s.origin.replace("//", "//user:synthetic-password@")}/doc.pdf`;
 	try {
-		for (const url of [`${s.origin}/latest`, withPassword]) {
+		for (const [url, redirected] of [
+			[`${s.origin}/latest`, true],
+			[`${s.origin}/Quarterly report`, true],
+			[`${s.origin}/`, false],
+			[withPassword, false],
+		]) {
+			const expected = `trawl: ${message(PDF_DETAILS, redirected)}`;
 			const run = await runBin(link, [url, "--min-interval", "0"], env);
 			assert.equal(run.code, 7, run.stderr);
-			assert.doesNotMatch(run.stderr + run.stdout, /synthetic/);
+			assert.equal(run.stderr, `${expected}\n`);
+			assert.equal(run.stdout, "");
 			for (const tool of ["fetch_page", "fetch_links"]) {
 				const result = await callTool(tool, { url }, { env: {} });
 				assert.equal(result.isError, true);
+				assert.deepEqual(result.content, [{ type: "text", text: expected }]);
 				assert.doesNotMatch(JSON.stringify(result), /synthetic/);
 			}
 		}
 		await assert.rejects(
-			() => render(`${s.origin}/latest`, { stateDir: tempDir("trawl-dl-"), minIntervalMs: 0 }),
+			() => render(`${s.origin}/Quarterly report`, { stateDir: tempDir("trawl-dl-"), minIntervalMs: 0 }),
 			(err) => err instanceof DownloadError && err.url === `${s.origin}/doc.pdf?sig=synthetic-signature`,
 		);
 	} finally {
@@ -442,7 +416,7 @@ test("a password and a redirect signature stay out of the CLI and MCP diagnostic
 test("the message is the same with ignoreCooldown, past a cooldown that would refuse it", opts, async () => {
 	const s = await serve(pdfRoutes);
 	try {
-		const expected = message(PDF_DETAILS, `${s.origin}/doc.pdf`);
+		const expected = message(PDF_DETAILS);
 		const plain = await render(`${s.origin}/doc.pdf`, { stateDir: tempDir("trawl-dl-"), minIntervalMs: 0 }).catch(
 			(err) => err,
 		);
@@ -572,7 +546,7 @@ test("a rejected Basic login answered as a download is AuthRejectedError, not a 
 			() => render(`${s.origin}/doc.pdf`, { stateDir: tempDir("trawl-dl-"), minIntervalMs: 0 }),
 			(err) => {
 				assert.ok(err instanceof DownloadError, `expected DownloadError, got ${err}`);
-				assert.equal(err.message, message(`HTTP 401, ${PDF_DETAILS}`, `${s.origin}/doc.pdf`));
+				assert.equal(err.message, message(`HTTP 401, ${PDF_DETAILS}`));
 				return true;
 			},
 		);
@@ -677,8 +651,8 @@ test("a file:// download is opened where it is, with no command suggested", opts
 		(err) => {
 			assert.ok(err instanceof DownloadError, `expected DownloadError, got ${err}`);
 			assert.equal(err.size, null);
-			assert.ok(err.message.endsWith(`open it where it is: ${url}`), err.message);
-			assert.doesNotMatch(err.message, /curl/);
+			assert.match(err.message, /open the local file where it is\.$/);
+			assert.ok(!err.message.includes(url));
 			return true;
 		},
 	);
@@ -750,7 +724,7 @@ test("the CLI exits 7 with the message on stderr, nothing on stdout, and -o unto
 	const out = path.join(tempDir("trawl-dl-out-"), "out.txt");
 	writeFileSync(out, "PRE-EXISTING");
 	try {
-		const expected = `trawl: ${message(PDF_DETAILS, `${s.origin}/doc.pdf`)}\n`;
+		const expected = `trawl: ${message(PDF_DETAILS)}\n`;
 		const first = await runBin(link, [`${s.origin}/doc.pdf`, "--min-interval", "0", "-o", out, "-S"], { TRAWL_STATE_DIR });
 		assert.equal(first.code, 7, first.stderr);
 		assert.equal(first.stdout, "", "a download reached stdout");
@@ -808,7 +782,7 @@ test("a download becomes a tool error with the same message, on both tools", asy
 test("MCP: a real download reaches the agent as the same tool error", opts, async () => {
 	const s = await serve(pdfRoutes);
 	try {
-		const expected = `trawl: ${message(PDF_DETAILS, `${s.origin}/doc.pdf`)}`;
+		const expected = `trawl: ${message(PDF_DETAILS)}`;
 		for (const name of ["fetch_page", "fetch_links"]) {
 			const result = await callTool(name, { url: `${s.origin}/doc.pdf` }, { env: {} });
 			assert.equal(result.isError, true, name);

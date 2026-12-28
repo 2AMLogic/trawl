@@ -211,35 +211,25 @@ export class BlockedError extends Error {
 	}
 }
 
-// Thrown when the URL asked for turns out to be a file download rather than a
-// page (#256): a PDF or CSV by Content-Type, or anything served with
-// `Content-Disposition: attachment`. Chromium then starts a download instead
-// of a navigation, and `page.goto()` rejects with Playwright's own message —
-// "Download is starting", a call log, and terminal dim codes whenever stdout
-// is a TTY — which names neither the file nor a way to get it, so an agent
-// may simply try again and spend the origin's page budget. The message here
-// is built from the response itself instead: the content type, the size when
-// the server declares one, and how to get the file. A distinct `name`
-// (and the CLI's exit code 7) lets a calling agent fetch the file another
-// way rather than retry. `url` is the download's own URL, after any redirect;
-// the message repeats it only when it holds no credentials or query, falling
-// back to `requestedUrl` under the same rule.
+// A navigation that Chromium handled as a download (#256). The resolved URL
+// can carry credentials anywhere, including its path. Keep it on the error
+// for library callers and omit it from the message shared by the CLI and MCP.
 export class DownloadError extends Error {
-	constructor({ url, requestedUrl, status, headers, redirected } = {}) {
-		const h = headers ?? {};
-		const contentType = declaredType(h["content-type"]);
-		const size = declaredBytes(h["content-length"]);
-		super(
-			downloadMessage({
-				url,
-				requestedUrl,
-				status,
-				contentType,
-				size,
-				attachment: isAttachment(h["content-disposition"]),
-				redirected,
-			}),
-		);
+	constructor({ url, status, headers, redirected } = {}) {
+		const contentType = declaredType(headers?.["content-type"]);
+		const size = declaredBytes(headers?.["content-length"]);
+		const details = [
+			status >= 400 ? `HTTP ${status}` : null,
+			contentType,
+			size === null ? null : formatSize(size),
+			isAttachment(headers?.["content-disposition"]) ? "Content-Disposition: attachment" : null,
+		].filter(Boolean);
+		const description = redirected ? "redirects to a download" : "is a download";
+		const metadata = details.length ? ` (${details.join(", ")})` : "";
+		const advice = /^file:/i.test(url)
+			? "open the local file where it is"
+			: "fetch the file directly from the URL you requested";
+		super(`the URL ${description}${metadata}, so ${advice}.`);
 		this.name = "DownloadError";
 		this.url = url ?? null;
 		this.status = status ?? null;
@@ -294,78 +284,6 @@ function formatSize(bytes) {
 // any renderable) body is made a download rather than a page.
 const isAttachment = (value) =>
 	typeof value === "string" && /^\s*attachment\b/i.test(value);
-
-// A URL inside double quotes on a POSIX shell command line, with the
-// characters a shell would otherwise read escaped.
-function shellQuoted(text) {
-	return `"${String(text).replace(/[\\"`$]/g, "\\$&")}"`;
-}
-
-// Whether a URL can be repeated in a message. Messages end up in logs and
-// agent transcripts, so one carrying a username, a password or a query string
-// (a presigned link's signature) is never printed; neither is one that does
-// not parse.
-function safeToPrint(url) {
-	try {
-		const { username, password, search } = new URL(url);
-		return !username && !password && !search;
-	} catch {
-		return false;
-	}
-}
-
-// The URL to name in the message: the download's own, else the one the caller
-// asked for (which redirects to it), whichever is first safe to print. The
-// fragment is dropped, as no request sends it. Null when neither is safe.
-function printableTarget(...urls) {
-	const found = urls.find((url) => typeof url === "string" && safeToPrint(url));
-	return found
-		? found.replace(/[\x00-\x1f\x7f-\x9f]/g, "").replace(/#.*$/, "")
-		: null;
-}
-
-// What to do about it, by the URL's scheme. An http(s) file is fetched with
-// curl; `-g` turns off curl's own URL globbing, which reads `[]` and `{}`
-// even inside shell quotes. A file:// URL gets no command at all: the file is
-// already here, and `curl -O` run from its own directory would truncate it
-// while reading it. Any other scheme gets no command either.
-function howToFetch(target, withheld) {
-	if (target && /^file:/i.test(target)) {
-		return `The file is already on this machine, so open it where it is: ${target}`;
-	}
-	const direct = "Fetch the file directly instead";
-	if (withheld) {
-		return (
-			`${direct}, using the URL you requested (not repeated here, as it may ` +
-			"carry credentials or a signed query)"
-		);
-	}
-	if (!target) return `${direct}, for example with curl`;
-	if (!/^https?:/i.test(target)) return direct;
-	const flags = /[[\]{}]/.test(target) ? "-gLO" : "-LO";
-	return `${direct}, for example: \`curl ${flags} ${shellQuoted(target)}\``;
-}
-
-// The DownloadError message: one sentence naming what the file is — the
-// content type, the size when declared, `HTTP <status>` when it is an error
-// status, the disposition when the server sent the body as an attachment —
-// then the way out (howToFetch) for a URL that is safe to print
-// (printableTarget), with no control character going into a command line.
-function downloadMessage({ url, requestedUrl, status, contentType, size, attachment, redirected }) {
-	const details = [
-		status >= 400 ? `HTTP ${status}` : null,
-		contentType,
-		size === null ? null : formatSize(size),
-		attachment ? "Content-Disposition: attachment" : null,
-	].filter(Boolean);
-	const target = printableTarget(url, requestedUrl);
-	const withheld = !target && typeof url === "string";
-	return (
-		`the URL ${redirected ? "redirects to a download" : "is a download"}, not a page` +
-		`${details.length > 0 ? ` (${details.join(", ")})` : ""}, so there is ` +
-		`nothing to render. ${howToFetch(target, withheld)}`
-	);
-}
 
 // Thrown when a click step cannot run: its selector never became visible,
 // its `waitFor` never appeared, or the click tried to navigate the page away.
@@ -1415,7 +1333,6 @@ export async function render(url, options = {}) {
 			}
 			throw new DownloadError({
 				url: at ?? url,
-				requestedUrl: url,
 				status,
 				headers: file?.headers() ?? {},
 				redirected: file !== null && file.request().redirectedFrom() !== null,

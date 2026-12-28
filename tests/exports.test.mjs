@@ -150,8 +150,8 @@ test("a download is importable, and apart from a block", () => {
 	assert.equal(download.status, 200);
 	assert.equal(download.contentType, "application/pdf");
 	assert.equal(download.size, 1234567);
-	assert.match(download.message, /is a download, not a page \(application\/pdf, 1\.2 MB\)/);
-	assert.match(download.message, /curl -LO "https:\/\/x\.test\/doc\.pdf"/);
+	assert.match(download.message, /is a download \(application\/pdf, 1\.2 MB\)/);
+	assert.match(download.message, /fetch the file directly/);
 	// `instanceof` across the package boundary: what render() rejects with.
 	assert.ok(download instanceof DownloadError);
 	assert.ok(!(download instanceof BlockedError));

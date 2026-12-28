@@ -395,24 +395,19 @@ and exits `7` with nothing on stdout and any `--output` file untouched:
 
 ```
 $ trawl https://example.com/report.pdf
-trawl: the URL is a download, not a page (application/pdf, 1.2 MB), so there is nothing to render. Fetch the file directly instead, for example: `curl -LO "https://example.com/report.pdf"`
+trawl: the URL is a download (application/pdf, 1.2 MB), so fetch the file directly from the URL you requested.
 ```
 
-A URL carrying a username, a password or a query string (a presigned link's
-signature, say) is never repeated in the message, so it does not end up in logs
-or agent transcripts. After a redirect to such a URL the command names the one
-you asked for, if that is safe; otherwise the message says to fetch the URL you
-requested. The library's `DownloadError.url` still holds the download's full
-URL.
+For HTTP downloads, use the URL you requested with a client such as `curl`. The diagnostic
+omits URLs to keep credentials and private download paths out of logs and MCP
+tool results. Library callers can read the resolved URL from `DownloadError.url`.
 
 The size is left out when the server does not declare it, and an error status
-is named (`HTTP 404, application/octet-stream`). For a `file://` URL no command
-is given: the file is already there to open. No download file is saved — not to
-a temporary directory, not to `--profile`. This does not cover the browser's
-HTTP cache: with `--profile`, a response the server marks cacheable can be kept
-there, body included, as for any page. A `403` or a rejected HTTP
-Basic login is still exit `22` or `6`, whatever the body's content type. The
-library rejects with a `DownloadError` (see
+is named (`HTTP 404, application/octet-stream`). For a `file://` URL, open the
+local file where it is. `trawl` saves no download file in a temporary directory
+or in `--profile`. A profile's HTTP cache can still retain a cacheable response
+body. A `403` or a rejected HTTP Basic login is still exit `22` or `6`,
+whatever the body's content type. The library rejects with a `DownloadError` (see
 [As a library](#as-a-library)), and an MCP tool call returns the same
 message as a tool error.
 
@@ -776,13 +771,11 @@ attachment, a PDF in the headless shell, directly or after a redirect (see
 (exported; `err.name === "DownloadError"`, with the download's `url`, its
 `status`, `contentType` and `size` in bytes — the last two `null` when the
 server did not declare them) instead of the browser's own "Download is
-starting". The message names the content type, the size when declared, and a
-`curl` command for an `http(s)` file (never with credentials or a query string
-in it, though `url` keeps them), so an agent can fetch it another way
-instead of retrying; no download file is saved, not with `profileDir` either
-(though that profile's HTTP cache can keep a cacheable body). A `403`, or a
-`401` that rejected the supplied `httpAuth`, is still a `BlockedError` or an
-`AuthRejectedError`:
+starting". The message names the content type and the size when declared.
+It explains how to get the file and omits the URL. With `profileDir` the
+browser also skips saving the download file, though the profile's HTTP cache
+can retain a cacheable body. A `403`, or a `401` that rejected the supplied
+`httpAuth`, is still a `BlockedError` or an `AuthRejectedError`:
 
 ```js
 import { DownloadError, render } from "@rjwalters/trawl";
@@ -790,9 +783,6 @@ import { DownloadError, render } from "@rjwalters/trawl";
 try {
   await render("https://example.com/report.pdf");
 } catch (err) {
-  // err.message: the URL is a download, not a page (application/pdf, 1.2 MB),
-  // so there is nothing to render. Fetch the file directly instead, for
-  // example: `curl -LO "https://example.com/report.pdf"`
   if (err instanceof DownloadError) fetchTheFileAnotherWay(err.url);
 }
 ```
