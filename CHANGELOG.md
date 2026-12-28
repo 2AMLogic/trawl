@@ -105,6 +105,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Fenced code blocks keep their language tag on the Readability path
   (` ```js `), which Readability stripped with the rest of the class
   attributes.
+- **A URL that is a download — a CSV, anything sent as an attachment, a PDF in
+  the headless shell — fails with a clear error (#256).** `trawl <pdf-url>` used to fail with the
+  browser's own `page.goto: Download is starting` and a call log in raw
+  terminal colour codes, naming neither the URL nor a way to get the file, so
+  an agent could simply retry and spend the origin's page budget. A
+  download, directly or after a redirect, now fails with one sentence giving
+  the content type, the size when the server declares it (left out when it
+  does not, never `0` or `undefined`) and the HTTP status when it is an
+  error. It suggests fetching the file directly or opening a local file in
+  place. The message omits URLs, including private redirect destinations,
+  and `DownloadError.url` holds the resolved URL. `render()` rejects with the new
+  exported `DownloadError`, the CLI exits with the new **exit code 7** with
+  nothing on stdout and any `--output` file untouched, and both MCP tools
+  return the same message as a tool error. No download file is saved: the
+  browser now refuses downloads outright, where it used to write the file to
+  a temporary directory for the life of the run. The HTTP cache of a
+  `--profile` can still keep a cacheable response body, as for any page. A
+  full Chrome/Chromium opens an inline PDF in its viewer, so that run
+  succeeds. A `403`, or a `401` that
+  rejected the supplied `httpAuth`, is still a `BlockedError` (exit 22) or an
+  `AuthRejectedError` (exit 6) when the denial comes as a download, as it is
+  for an HTML one. Downloads started by `--click` steps and turning a PDF
+  into text are out of scope.
 - **The MCP server stops a render when the call is cancelled or the client
   disconnects (#233).** A cancelled tool call used to run on until it finished
   or timed out, with its browser open and possibly still to request the page.
@@ -125,6 +148,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `TRAWL_MCP_MAX_CHARS` are unchanged. Library callers of `render()` with
   `format: "links"` now also receive `links`, the records `body` was joined
   from.
+- **Text, HTML and Markdown include content inside web components (#253).**
+  A page built on open shadow roots came out next to empty in `-f text`,
+  `-f html` and `-f markdown` — a component printed as an empty element, with
+  no warning and exit code 0 — while `-f links`, whose CSS engine pierces
+  open roots, saw its links. The three formats now print the page as it is
+  displayed: an open shadow root's content stands in for its host, and each
+  `<slot>` shows the nodes assigned to it, or its fallback content when none
+  are, so nested components work and slotted light DOM appears exactly once,
+  at the slot. Light children assigned to no slot are not printed, since they
+  are not rendered. Inside a shadow root, hidden elements and
+  `<script>`/`<style>` text stay out of text and Markdown output. `--selector`
+  works for an element that contains a component, for the host itself and for
+  an element inside an open shadow root. A closed shadow root is not read: its
+  content is not reachable, and its host prints with its light DOM only. A
+  page with no open shadow root still uses the ordinary DOM for extraction.
+  The `-f links` order and output are unchanged, a `--screenshot` taken
+  in the same run still shows the page as rendered, and a shadow-root page
+  with a strict CSP — `require-trusted-types-for 'script'` included — still
+  extracts in text and HTML. MCP `fetch_page` returns the same content, and
+  so do frames read with `--include-frames`; a frame whose text is all inside
+  web components is now reported.
 
 ## [0.6.0] - 2026-12-24
 

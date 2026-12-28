@@ -292,6 +292,24 @@ together, with separate headers for separate tables. Selected rows keep the
 width of the source table and the original position of every cell, including
 when an omitted row spans into the selection.
 
+### Web components (shadow DOM)
+
+Many sites build their pages from web components, which render into *shadow
+roots* that an ordinary DOM read does not see. `trawl` prints what a page
+shows, so `-f text`, `-f html` and `-f markdown` include the content of every
+**open** shadow root in the order it is displayed: a component's shadow
+content takes the place of its host, and each `<slot>` shows the light DOM
+assigned to it (its fallback content when nothing is), so nested components
+work and slotted content appears exactly once, where the slot sits. Inside a
+shadow root, hidden elements and `<script>`/`<style>` text stay out of text
+and Markdown output; `-f html` keeps them as markup, as it does for the rest
+of the page. A **closed** shadow root is not read: its content is not
+reachable, so its host prints with its light DOM only. `--selector` works for
+an element that contains a component, for the host itself and for an element
+inside an open shadow root. Link extraction already follows open roots. On
+pages without open shadow roots, all formats read the ordinary DOM. The CLI, the library and the MCP server all read the
+same content in the page and in any frame read with `--include-frames`.
+
 ### Iframes
 
 `-f text`, `-f markdown` and `-f html` read the page's own document. A page
@@ -414,6 +432,34 @@ page load yields both the text on stdout and the PNG on disk. `--full-page`
 captures the whole scroll height instead of just the viewport, and
 `--viewport <WxH>` sets the window size the page is rendered at.
 
+### Downloads
+
+A URL for which the browser starts a download — a CSV or ZIP by its
+`Content-Type`, anything sent with `Content-Disposition: attachment`, directly
+or after a redirect — cannot be rendered. An inline PDF is one in the headless
+shell (the default install); a full Chrome/Chromium opens it in its viewer
+instead, so that run succeeds. Instead of the browser's own "Download is
+starting" and a call log, `trawl` says what the file is and how to get it,
+and exits `7` with nothing on stdout and any `--output` file untouched:
+
+```
+$ trawl https://example.com/report.pdf
+trawl: the URL is a download (application/pdf, 1.2 MB), so fetch the file directly from the URL you requested.
+```
+
+For HTTP downloads, use the URL you requested with a client such as `curl`. The diagnostic
+omits URLs to keep credentials and private download paths out of logs and MCP
+tool results. Library callers can read the resolved URL from `DownloadError.url`.
+
+The size is left out when the server does not declare it, and an error status
+is named (`HTTP 404, application/octet-stream`). For a `file://` URL, open the
+local file where it is. `trawl` saves no download file in a temporary directory
+or in `--profile`. A profile's HTTP cache can still retain a cacheable response
+body. A `403` or a rejected HTTP Basic login is still exit `22` or `6`,
+whatever the body's content type. The library rejects with a `DownloadError` (see
+[As a library](#as-a-library)), and an MCP tool call returns the same
+message as a tool error.
+
 Exit codes: `0` success, `22` page returned 4xx/5xx (as `curl --fail`) or
 was blocked — a main-frame 403, or a served-with-200 challenge (above), is
 refused with nothing on stdout and any `--output` file untouched — `3`
@@ -422,7 +468,8 @@ origin is cooling down after a block (403/429/503 or a challenge) and nothing
 was requested (see [Etiquette](#etiquette); `--ignore-cooldown` overrides),
 `5` the origin has exhausted its hourly or daily page budget (see
 `--ignore-budget`), `6` the site rejected the HTTP Basic credentials from
-`--http-auth-file` (nothing on stdout), `1` usage or runtime error
+`--http-auth-file` (nothing on stdout), `7` the URL is a download rather than
+a page (see "Downloads" above), `1` usage or runtime error
 (including an unwritable budget state).
 
 ### Auth walls & signed-in sessions
@@ -767,6 +814,28 @@ username, two empty strings — rejects before any budget, network or browser
 work, and so does a non-`http(s)` URL with one; neither message contains the
 credential.
 
+A URL that is a file download rather than a page — a CSV, anything sent as an
+attachment, a PDF in the headless shell, directly or after a redirect (see
+[Downloads](#downloads)) — makes `render()` reject with a `DownloadError`
+(exported; `err.name === "DownloadError"`, with the download's `url`, its
+`status`, `contentType` and `size` in bytes — the last two `null` when the
+server did not declare them) instead of the browser's own "Download is
+starting". The message names the content type and the size when declared.
+It explains how to get the file and omits the URL. With `profileDir` the
+browser also skips saving the download file, though the profile's HTTP cache
+can retain a cacheable body. A `403`, or a `401` that rejected the supplied
+`httpAuth`, is still a `BlockedError` or an `AuthRejectedError`:
+
+```js
+import { DownloadError, render } from "@rjwalters/trawl";
+
+try {
+  await render("https://example.com/report.pdf");
+} catch (err) {
+  if (err instanceof DownloadError) fetchTheFileAnotherWay(err.url);
+}
+```
+
 `{ cookies: [...] }` is the library side of `--cookies`: Playwright cookie
 objects (`name`, `value`, `domain`, `path`, `expires`, `httpOnly`, `secure`),
 added to the context before the page loads and passed through unchanged. With
@@ -968,7 +1037,11 @@ default — scrolling stays inside the one page load, and the result carries
 `_meta.scrollsPerformed` alongside the text. Results longer than 100,000 characters are
 truncated with a notice saying so (a link list is cut after the last whole
 link, and the notice counts the links returned); set `TRAWL_MCP_MAX_CHARS` to
-change the budget. A failed fetch comes back as a tool error — the server keeps serving.
+change the budget. A failed fetch comes back as a tool error — the server keeps serving. A
+URL that is a file download (see [Downloads](#downloads)) comes back as a tool
+error too, naming the content type, the size when declared and how to fetch
+the file, so the agent can fetch it another way instead of
+retrying.
 Tool calls are paced per origin with the default 3000 ms floor and count
 against the same per-origin page budgets (60/rolling hour, 200/rolling day)
 as the CLI and library, shared through the same state directory

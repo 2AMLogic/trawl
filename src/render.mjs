@@ -211,6 +211,80 @@ export class BlockedError extends Error {
 	}
 }
 
+// A navigation that Chromium handled as a download (#256). The resolved URL
+// can carry credentials anywhere, including its path. Keep it on the error
+// for library callers and omit it from the message shared by the CLI and MCP.
+export class DownloadError extends Error {
+	constructor({ url, status, headers, redirected } = {}) {
+		const contentType = declaredType(headers?.["content-type"]);
+		const size = declaredBytes(headers?.["content-length"]);
+		const details = [
+			status >= 400 ? `HTTP ${status}` : null,
+			contentType,
+			size === null ? null : formatSize(size),
+			isAttachment(headers?.["content-disposition"]) ? "Content-Disposition: attachment" : null,
+		].filter(Boolean);
+		const description = redirected ? "redirects to a download" : "is a download";
+		const metadata = details.length ? ` (${details.join(", ")})` : "";
+		const advice = /^file:/i.test(url)
+			? "open the local file where it is"
+			: "fetch the file directly from the URL you requested";
+		super(`the URL ${description}${metadata}, so ${advice}.`);
+		this.name = "DownloadError";
+		this.url = url ?? null;
+		this.status = status ?? null;
+		this.contentType = contentType;
+		this.size = size;
+	}
+}
+
+// A media type: two RFC 9110 tokens (lowercased already) around a slash.
+const MEDIA_TYPE = /^[!#$%&'*+.^_`|~0-9a-z-]+\/[!#$%&'*+.^_`|~0-9a-z-]+$/;
+
+// The media type a Content-Type header declares — `text/csv; charset=UTF-8`
+// is `text/csv` — or null without one. The value is the server's text: what
+// is not printable ASCII is dropped first, so no control character or escape
+// code can reach the message, and only a real media type is quoted —
+// anything else is not a type to name.
+function declaredType(value) {
+	if (typeof value !== "string") return null;
+	const type = value
+		.split(";")[0]
+		.trim()
+		.toLowerCase()
+		.replace(/[^\x20-\x7e]/g, "");
+	return type.length <= 100 && MEDIA_TYPE.test(type) ? type : null;
+}
+
+// What a Content-Length header declares, in bytes, or null when the server
+// did not declare a usable one: absent (a chunked body), or not a plain
+// non-negative integer. An unknown size is left out of the message, never
+// shown as 0 or undefined.
+function declaredBytes(value) {
+	if (typeof value !== "string" || !/^\s*\d+\s*$/.test(value)) return null;
+	const bytes = Number(value);
+	return Number.isSafeInteger(bytes) ? bytes : null;
+}
+
+// A byte count the way a person reads it: exact bytes up to 10 KB, then one
+// decimal in binary units, as `ls -lh` prints them.
+function formatSize(bytes) {
+	if (bytes < 10 * 1024) return `${bytes} ${bytes === 1 ? "byte" : "bytes"}`;
+	const units = ["KB", "MB", "GB", "TB"];
+	let value = bytes;
+	let unit = -1;
+	do {
+		value /= 1024;
+		unit += 1;
+	} while (value >= 1024 && unit < units.length - 1);
+	return `${value.toFixed(1).replace(/\.0$/, "")} ${units[unit]}`;
+}
+
+// A `Content-Disposition: attachment` header, the one way a text/html (or
+// any renderable) body is made a download rather than a page.
+const isAttachment = (value) =>
+	typeof value === "string" && /^\s*attachment\b/i.test(value);
+
 // Thrown when a click step cannot run: its selector never became visible,
 // its `waitFor` never appeared, or the click tried to navigate the page away.
 // `step` is 1-based so it matches the order the caller wrote the steps in.
@@ -322,6 +396,15 @@ const CLICK_SETTLE_FLOOR_MS = 250;
 
 const isTimeout = (err) =>
 	err?.name === "TimeoutError" || /Timeout .*exceeded/.test(err?.message ?? "");
+
+// How Playwright reports a navigation that became a download: `page.goto()`
+// rejects with "Download is starting" on every browser it drives (it matches
+// that text itself, in its own agent-facing navigate()). The message comes
+// with a call log in terminal dim codes whenever stdout is a TTY, so it is
+// recognised and never shown: see DownloadError. Only the failure reason, the
+// whole first line, is matched: the call log below it quotes the caller's URL.
+const isDownloadStart = (err) =>
+	/^(?:page\.goto: )?Download is starting(?:\n|$)/.test(err?.message ?? "");
 
 // The context-level navigation guard shared by click and scroll steps: a
 // step that tries to load a different top-level document (a link, a form
@@ -670,6 +753,297 @@ export async function defaultUserAgent() {
 const require = createRequire(import.meta.url);
 const READABILITY_PATH = require.resolve("@mozilla/readability/Readability.js");
 
+// --- open shadow roots (#253) ---------------------------------------------
+//
+// `innerText`, `innerHTML` and Readability's document clone all walk the light
+// DOM only, so a page built from web components rendered as next to empty in
+// `-f text`, `-f html` and `-f markdown`, while `-f links` (whose CSS engine
+// pierces open roots) saw it all. What a person sees is the *flat tree*: an
+// open shadow root's content stands in for its host's light children, and a
+// `<slot>` shows the nodes assigned to it (or its fallback content when none
+// are) exactly where the slot sits. Unassigned light children and everything
+// in a closed root are not rendered at all.
+//
+// The in-page readers use a plain copy of the flat tree when a scope needs
+// shadow content or slot assignment. An ordinary light-DOM scope uses its
+// own text or markup directly. Playwright serializes the readers into the
+// page, so they may not close over this module.
+
+// Which of `elements` hold an open shadow root in their composed subtree — the
+// element itself or any element below it, through light children and open
+// roots alike. `evaluateAll` passes the match list; `evaluate`, one element.
+function openShadowRoots(elements) {
+	const single = !Array.isArray(elements);
+	const list = single ? [elements] : elements;
+	// Named controls can hide DOM properties on a form. Use the Element
+	// prototype for both reading and traversal.
+	const shadowRootOf = (element) => Reflect.get(Element.prototype, "shadowRoot", element);
+	const childrenOf = (element) => Reflect.get(Element.prototype, "children", element);
+	const results = list.map((root) => {
+		const stack = [root];
+		while (stack.length) {
+			const element = stack.pop();
+			if (shadowRootOf(element)) return true;
+			for (const child of childrenOf(element)) stack.push(child);
+		}
+		return false;
+	});
+	return single ? results[0] : results;
+}
+
+// The flat tree of `el` (or, for `kind: "article"`, of the document's body)
+// as a plain copy, read the way `mode.kind` wants:
+//   - "text": `innerText` of the visible content, read from a layout.
+//   - "html": `innerHTML` of everything, as markup.
+//   - "markdown": the visible element copy, with `<script>` and `<style>` left out.
+//   - "article": Readability over a document clone with that body.
+function readComposed(el, mode) {
+	const HTML = "http://www.w3.org/1999/xhtml";
+	const kind = mode.kind;
+	// `innerText` falls back to an element's textContent when the element is
+	// not rendered; a scope that is hidden gets the same, everything in.
+	const rendered = kind !== "text" || Element.prototype.checkVisibility.call(el);
+	// Text is the only kind read from a layout, so the only one whose copy is
+	// built in the live document — and inserted into it just long enough to
+	// be read, never painted. Every other copy goes to an inert document,
+	// where no custom element constructor runs and nothing loads.
+	const live = kind === "text" && rendered;
+	// Markup is markup: the "html" copy keeps hidden content, and so does
+	// text read as textContent. The rest keep what a person can see.
+	const visible = kind === "markdown" || live;
+	const doc = el.ownerDocument;
+	const out = live ? doc : doc.implementation.createHTMLDocument("");
+
+	// What innerText reads off a layout, carried over as inline styles so the
+	// copy lays out like the original did, whatever stylesheet said so.
+	const CARRIED = ["display", "visibility", "white-space", "text-transform"];
+	// What the live copy must not carry. It is inserted into the page for a
+	// moment, and an attribute that starts a load can still fire its handler
+	// once the copy is gone (a broken <img> does); a style attribute is what
+	// the carried styles replace. A copy that is only ever read has no use
+	// for an inline event handler or an autofocus either.
+	const LOADING = new Set("img iframe embed object video audio input image use".split(" "));
+	const URL_ATTRS = new Set("src srcset srcdoc poster data href alt loading".split(" "));
+
+	const typeOf = (node) => Reflect.get(Node.prototype, "nodeType", node);
+	const nameOf = (node) => Reflect.get(Element.prototype, "localName", node);
+	const nsOf = (node) => Reflect.get(Element.prototype, "namespaceURI", node);
+	const attrsOf = (node) => Reflect.get(Element.prototype, "attributes", node);
+	const childrenOf = (node) => Reflect.get(Node.prototype, "childNodes", node);
+	const isElement = (node, name) =>
+		typeOf(node) === 1 && nsOf(node) === HTML && (name === undefined || nameOf(node) === name);
+
+	// One element's shell: same name and attributes, no children. A custom
+	// element's constructor must not run in the page — `cloneNode` runs it,
+	// and it would attach a fresh shadow root over the one being read — so
+	// the live copy stands such a host in as a <div> laid out like it. (An
+	// `is` attribute is harmless: only creation upgrades through it.)
+	function shell(node) {
+		const name = nameOf(node);
+		const custom = nsOf(node) === HTML && name.includes("-");
+		const copy = out.createElementNS(nsOf(node), live && custom ? "div" : name);
+		for (const attr of attrsOf(node)) {
+			const inert =
+				attr.name === "style" ||
+				attr.name === "autofocus" ||
+				attr.name.startsWith("on") ||
+				(LOADING.has(name) && URL_ATTRS.has(attr.name));
+			if (live && inert) continue;
+			copy.setAttributeNS(attr.namespaceURI, attr.name, attr.value);
+		}
+		if (live) {
+			const computed = doc.defaultView.getComputedStyle(node);
+			for (const prop of CARRIED) {
+				copy.style.setProperty(prop, computed.getPropertyValue(prop), "important");
+			}
+		}
+		return copy;
+	}
+
+	// `node` at its place in the flat tree.
+	function place(node, parent) {
+		if (typeOf(node) === 3) {
+			parent.append(out.createTextNode(node.data));
+			return;
+		}
+		if (typeOf(node) !== 1) {
+			// A comment is markup too; nothing else in a tree is.
+			if (typeOf(node) === 8 && !visible) parent.append(out.createComment(node.data));
+			return;
+		}
+		if (visible) {
+			// Script and style text is not page content, whatever a page's
+			// CSS does to the elements; nor is anything a person cannot see.
+			if (isElement(node, "script") || isElement(node, "style")) return;
+			if (!Element.prototype.checkVisibility.call(node, { visibilityProperty: true })) return;
+		}
+		// A template's children live in its content fragment; the inert
+		// document copies the whole thing in one go, nothing runs there.
+		if (!visible && isElement(node, "template")) {
+			parent.append(out.importNode(node, true));
+			return;
+		}
+		const copy = shell(node);
+		if (mode.rowSources && isElement(node, "tr")) mode.rowSources.set(copy, node);
+		parent.append(copy);
+		fill(node, copy);
+	}
+
+	// The children of `node` as rendered: a host's light children are reached
+	// only through its slots, so its shadow root stands in for them.
+	function fill(node, copy) {
+		const shadow = Reflect.get(Element.prototype, "shadowRoot", node);
+		for (const child of childrenOf(shadow ?? node)) render(child, copy);
+	}
+
+	// `node` where it is rendered: a slot shows its assigned nodes, or its
+	// own children when nothing is assigned to it.
+	function render(node, parent) {
+		if (isElement(node, "slot")) {
+			const assigned = HTMLSlotElement.prototype.assignedNodes.call(node);
+			for (const kid of assigned.length > 0 ? assigned : childrenOf(node)) render(kid, parent);
+			return;
+		}
+		place(node, parent);
+	}
+
+	if (kind === "article") {
+		// Readability's own README documents running it against a live
+		// `document`, so hand it the DOM the browser already built (cloned —
+		// `parse()` mutates it), with the body swapped for its flat tree.
+		const clone = doc.cloneNode(true);
+		if (doc.body && clone.body) {
+			const body = out.createDocumentFragment();
+			for (const child of childrenOf(doc.body)) render(child, body);
+			clone.body.replaceChildren(body);
+		}
+		// Narrow the clone to the requested scope so --selector still means
+		// something; skip when the selector already names the root.
+		if (mode.selector) {
+			const scoped = clone.querySelector(mode.selector);
+			if (!scoped) return null;
+			if (scoped !== clone.body && scoped !== clone.documentElement) {
+				clone.body.replaceChildren(scoped);
+			}
+		}
+		// `Readability` is a global declared by the script injected before.
+		const article = new Readability(clone, { keepClasses: true }).parse();
+		if (!article) return null;
+		return { title: article.title ?? "", content: article.content ?? "" };
+	}
+
+	// The scope element itself is copied as-is, hidden or not.
+	const copy = shell(el);
+	fill(el, copy);
+	if (kind === "markdown") return copy;
+	if (kind === "text" && !rendered) return copy.textContent;
+	if (!live) return copy.innerHTML;
+	doc.documentElement.append(copy);
+	try {
+		return copy.innerText ?? "";
+	} finally {
+		copy.remove();
+	}
+}
+
+// Every match of `scope`, joined with a newline: Playwright's own getter for a
+// match with no open shadow root below it, the flat tree for one with.
+async function readScope(page, scope, kind) {
+	const locator = page.locator(scope);
+	const count = await locator.count();
+	if (count === 0) return "";
+	const composed = await locator.evaluateAll(openShadowRoots);
+	const parts = [];
+	for (let i = 0; i < count; i++) {
+		const el = locator.nth(i);
+		parts.push(
+			composed[i]
+				? await el.evaluate(readComposed, { kind })
+				: kind === "text"
+					? await el.innerText()
+					: await el.innerHTML(),
+		);
+	}
+	return parts.join("\n");
+}
+
+// The in-page half of `readDocument`; `flat` is the flat-tree pair above.
+function readInPage({ selector, frameNumber, format, parseArticle }, flat) {
+	const result = {};
+	const composed = (el) => Boolean(el) && flat.isComposed(el);
+	if (frameNumber !== undefined) {
+		// A hidden body's own innerText falls back to textContent. Reading
+		// from the rendered root excludes it and doesn't wait for a body.
+		const root = document.documentElement;
+		if (!root || getComputedStyle(root).display === "none") return null;
+		let text = composed(root) ? flat.read(root, { kind: "text" }) : root.innerText;
+		if (root.localName === "svg") {
+			// Standalone SVGs have no innerText. Only rendered text elements
+			// count, not titles, descriptions or shapes.
+			text = Array.from(root.querySelectorAll("text"))
+				.filter((el) =>
+					el.getClientRects().length && getComputedStyle(el).visibility === "visible"
+				)
+				.map((el) => el.textContent)
+				.join("\n");
+		}
+		if (!text?.trim()) return null;
+		// Data URLs contain the document. Send only a label, and for an
+		// omitted frame send only the identifier, across the browser boundary.
+		result.url = document.URL.startsWith("data:") ? `data: (iframe ${frameNumber})` : document.URL;
+		if (format === "text" || (format === "markdown" && !document.body)) result.text = text;
+		if (format !== "markdown" || !document.body) return result;
+	}
+
+	if (parseArticle) {
+		try {
+			// Readability's clone would walk the light DOM only; a document
+			// with an open shadow root gets its flat tree instead.
+			if (composed(document.documentElement)) {
+				const article = flat.read(document.documentElement, {
+					kind: "article",
+					selector: selector ?? null,
+				});
+				if (article?.content) result.article = article;
+			} else {
+				// Readability mutates the document it parses.
+				const doc = document.cloneNode(true);
+				const el = selector ? doc.querySelector(selector) : doc.body;
+				if (el && el !== doc.body && el !== doc.documentElement) {
+					doc.body.replaceChildren(el);
+				}
+				if (el) {
+					const article = new Readability(doc, { keepClasses: true }).parse();
+					if (article?.content) {
+						result.article = { title: article.title ?? "", content: article.content };
+					}
+				}
+			}
+		} catch {
+			// A page Readability cannot parse still has its original markup.
+		}
+	}
+	// The main document's fallback uses Playwright selectors. For a frame
+	// keep the fallback here too, before a navigation can replace the DOM.
+	if (frameNumber !== undefined && !result.article) {
+		result.html = composed(document.body)
+			? flat.read(document.body, { kind: "markdown" }).innerHTML
+			: document.body.innerHTML;
+	}
+	return result;
+}
+
+// One self-contained source for `evaluate`: an in-page function cannot close
+// over this module, so the functions it calls are written into it. A second
+// call to install them would let a navigation land in between.
+function withFlatTree(reader) {
+	return new Function(
+		`return (arg) => (${reader})(arg, { isComposed: ${openShadowRoots}, read: ${readComposed} });`,
+	)();
+}
+
+const READ_IN_PAGE = withFlatTree(readInPage);
+
 // A frame may navigate between Playwright calls. Take its URL, rendered text
 // and any Markdown source in one evaluation of the same live document.
 async function readDocument(page, { selector, frameNumber, format, readability }) {
@@ -684,103 +1058,67 @@ async function readDocument(page, { selector, frameNumber, format, readability }
 		}
 	}
 
-	return await page.evaluate(({ selector, frameNumber, format, parseArticle }) => {
-		const result = {};
-		if (frameNumber !== undefined) {
-			// A hidden body's own innerText falls back to textContent. Reading
-			// from the rendered root excludes it and doesn't wait for a body.
-			const root = document.documentElement;
-			if (!root || getComputedStyle(root).display === "none") return null;
-			let text = root.innerText;
-			if (root.localName === "svg") {
-				// Standalone SVGs have no innerText. Only rendered text elements
-				// count, not titles, descriptions or shapes.
-				text = Array.from(root.querySelectorAll("text"))
-					.filter((el) =>
-						el.getClientRects().length && getComputedStyle(el).visibility === "visible"
-					)
-					.map((el) => el.textContent)
-					.join("\n");
-			}
-			if (!text?.trim()) return null;
-			// Data URLs contain the document. Send only a label, and for an
-			// omitted frame send only the identifier, across the browser boundary.
-			result.url = document.URL.startsWith("data:") ? `data: (iframe ${frameNumber})` : document.URL;
-			if (format === "text" || (format === "markdown" && !document.body)) result.text = text;
-			if (format !== "markdown" || !document.body) return result;
-		}
-
-		if (parseArticle) {
-			try {
-				// Readability mutates the document it parses.
-				const doc = document.cloneNode(true);
-				const el = selector ? doc.querySelector(selector) : doc.body;
-				if (el && el !== doc.body && el !== doc.documentElement) {
-					doc.body.replaceChildren(el);
-				}
-				if (el) {
-					// Turndown reads the fence language from the code element's class.
-					const article = new Readability(doc, { keepClasses: true }).parse();
-					if (article?.content) {
-						result.article = { title: article.title ?? "", content: article.content };
-					}
-				}
-			} catch {
-				// A page Readability cannot parse still has its original markup.
-			}
-		}
-		// The main document's fallback uses Playwright selectors. For a frame
-		// keep the fallback here too, before a navigation can replace the DOM.
-		if (frameNumber !== undefined && !result.article) result.html = document.body.innerHTML;
-		return result;
-	}, { selector, frameNumber, format, parseArticle });
+	return await page.evaluate(READ_IN_PAGE, { selector, frameNumber, format, parseArticle });
 }
 
 // Group selected rows and sections at their table's first match. Pass each
 // table with its source rows intact so the converter can resolve spans and
 // dimensions, with the selected rows recorded separately from the HTML.
-async function scopedMarkdownParts(page, scope) {
-	return await page.locator(scope).evaluateAll((elements) => {
-		const parts = [];
-		const tables = new Map();
-		const rowTags = new Set(["tr", "tbody", "thead", "tfoot"]);
-		const markup = [];
-		// Build in a detached document so cloning selected markup has no
-		// effect on the live page.
-		const detached = document.implementation.createHTMLDocument();
-		const flushMarkup = () => {
-			if (markup.length) parts.push({ html: markup.splice(0).join("\n") });
-		};
-		for (const el of elements) {
-			const table = rowTags.has(el.localName) ? el.closest("table") : null;
-			if (!table?.rows) {
-				markup.push(el.localName === "table" ? el.outerHTML : el.innerHTML);
-				continue;
-			}
-			if (!tables.has(table)) {
-				flushMarkup();
-				const rows = new Set();
-				tables.set(table, rows);
-				parts.push({ table, rows });
-			}
-			const rows = tables.get(table);
-			if (el.localName === "tr") rows.add(el);
-			else for (const row of el.rows) rows.add(row);
+function scopedMarkdownParts(elements, flat) {
+	const parts = [];
+	const tables = new Map();
+	const rowTags = new Set(["tr", "tbody", "thead", "tfoot"]);
+	const markup = [];
+	// A scope inside a shadow root can contain a slot even without a
+	// shadow host of its own. Resolve the slot in the original document.
+	const composed = (el) =>
+		Node.prototype.getRootNode.call(el) instanceof ShadowRoot || flat.isComposed(el);
+	// Build in a detached document so cloning selected markup has no
+	// effect on the live page.
+	const detached = document.implementation.createHTMLDocument();
+	const flushMarkup = () => {
+		if (markup.length) parts.push({ html: markup.splice(0).join("\n") });
+	};
+	for (const el of elements) {
+		const table = rowTags.has(el.localName) ? el.closest("table") : null;
+		if (!table?.rows) {
+			const scope = composed(el) ? flat.read(el, { kind: "markdown" }) : el;
+			markup.push(el.localName === "table" ? scope.outerHTML : scope.innerHTML);
+			continue;
 		}
-		flushMarkup();
-		return parts.map(({ html, table, rows }) => {
-			if (!table) return { html };
-			const selectedRows = Array.from(table.rows, (row) => rows.has(row));
-			const copy = detached.importNode(table, true);
-			copy.caption?.remove();
-			// Unmatched cells only contribute their positions and spans.
-			Array.from(copy.rows).forEach((row, index) => {
-				if (!selectedRows[index]) for (const cell of row.cells) cell.replaceChildren();
-			});
-			return { html: copy.outerHTML, selectedRows };
+		if (!tables.has(table)) {
+			flushMarkup();
+			const rows = new Set();
+			tables.set(table, rows);
+			parts.push({ table, rows });
+		}
+		const rows = tables.get(table);
+		if (el.localName === "tr") rows.add(el);
+		else for (const row of el.rows) rows.add(row);
+	}
+	flushMarkup();
+	return parts.map(({ html, table, rows }) => {
+		if (!table) return { html };
+		// Flattening can omit hidden rows. Match the copied rows to the
+		// selected source nodes before clearing the other cells.
+		const rowSources = new WeakMap();
+		const flatten = composed(table);
+		const copy = flatten
+			? flat.read(table, { kind: "markdown", rowSources })
+			: detached.importNode(table, true);
+		const selectedRows = flatten
+			? Array.from(copy.rows, (row) => rows.has(rowSources.get(row)))
+			: Array.from(table.rows, (row) => rows.has(row));
+		copy.caption?.remove();
+		// Unmatched cells only contribute their positions and spans.
+		Array.from(copy.rows).forEach((row, index) => {
+			if (!selectedRows[index]) for (const cell of row.cells) cell.replaceChildren();
 		});
+		return { html: copy.outerHTML, selectedRows };
 	});
 }
+
+const SCOPED_MARKDOWN_PARTS = withFlatTree(scopedMarkdownParts);
 
 function toMarkdown({ article, html, text, selectedRows }) {
 	const turndown = markdownConverter(selectedRows);
@@ -804,7 +1142,7 @@ async function extractMarkdown(page, { selector, readability }) {
 
 	// Either --no-readability, or Readability found nothing article-like.
 	// Convert the scoped markup verbatim to keep sparse pages from rendering as "".
-	const parts = await scopedMarkdownParts(page, selector ?? "body");
+	const parts = await page.locator(selector ?? "body").evaluateAll(SCOPED_MARKDOWN_PARTS);
 	return parts.map(toMarkdown).filter(Boolean).join("\n\n");
 }
 
@@ -877,16 +1215,7 @@ async function extract(page, { format, selector, readability }) {
 	// contain more than one match (embedded documents produce multiple <body>
 	// elements, for instance), so collect them all rather than tripping
 	// Playwright's strict mode on an ambiguous locator.
-	const locator = page.locator(scope);
-	const count = await locator.count();
-	if (count === 0) return "";
-
-	const parts = [];
-	for (let i = 0; i < count; i++) {
-		const el = locator.nth(i);
-		parts.push(format === "html" ? await el.innerHTML() : await el.innerText());
-	}
-	return parts.join("\n");
+	return await readScope(page, scope, format);
 }
 
 // --- iframes (#255) ----------------------------------------------------------
@@ -1244,6 +1573,45 @@ export async function render(url, options = {}) {
 		gateAdmit();
 		return start();
 	};
+	// One navigation, with a download reported as what it is. Chromium
+	// answers a navigation that is a file — a PDF or CSV by Content-Type,
+	// anything with `Content-Disposition: attachment` — by starting the
+	// download instead, and goto() rejects with Playwright's bare "Download is
+	// starting" and its call log. The response has arrived by then
+	// (`mainFrameResponse`, kept by onResponse below), so the failure is
+	// described from it. The status checks that follow a successful goto()
+	// apply here first, so a 403, or a 401 that rejected the supplied Basic
+	// credentials, is still a BlockedError / AuthRejectedError whatever the
+	// body's content type — as an HTML denial is, and for the same reason: the
+	// body is a refusal, not a file to fetch. Neither is retried.
+	const navigateTo = async (waitUntil, checkOpts) => {
+		mainFrameResponse = null;
+		try {
+			return await navigate(page, waitUntil, checkOpts);
+		} catch (err) {
+			if (!isDownloadStart(err)) throw err;
+			// A followed redirect's own response says nothing about the file;
+			// when that is all that arrived, the download is described without
+			// details. A 3xx the browser did not follow (a 300 with no
+			// `Location`) is the file's own response and is kept.
+			const last = mainFrameResponse;
+			const file = last && !last.request().redirectedTo() ? last : null;
+			const status = file?.status() ?? null;
+			const at = file?.url() ?? null;
+			if (httpAuth && status === 401 && stateOrigin(at) === origin) {
+				throw new AuthRejectedError({ url: at, origin });
+			}
+			if (status === 403) {
+				throw new BlockedError(["main-frame HTTP 403"], { url: at, status: 403 });
+			}
+			throw new DownloadError({
+				url: at ?? url,
+				status,
+				headers: file?.headers() ?? {},
+				redirected: file !== null && file.request().redirectedFrom() !== null,
+			});
+		}
+	};
 
 	const executablePath = resolveExecutablePath(opts.executablePath, {
 		profileDir: opts.profileDir,
@@ -1255,6 +1623,13 @@ export async function render(url, options = {}) {
 	const contextOptions = {
 		viewport: opts.viewport,
 		userAgent,
+		// Never save a download. trawl renders pages and has no way to hand a
+		// file back, and with Playwright's default a URL that turned out to be
+		// a file was written in full to a temporary directory for the life of
+		// the context before the run failed. Refused, nothing is written
+		// anywhere, and the navigation still fails as a download
+		// (DownloadError, below).
+		acceptDownloads: false,
 		// Readability is injected into the page as an inline <script>, which
 		// a nonce/hash-based `script-src` blocks outright — github.com and
 		// MDN both do this, and the rejection killed the whole render. Scope
@@ -1305,21 +1680,28 @@ export async function render(url, options = {}) {
 	// "nothing went wrong" from "an error is already propagating".
 	let ok = false;
 	let page;
-	// Records every main-frame navigation response's block — a 403/429/503
-	// status (or a 2xx) — as it arrives, before goto() resolves, so a
-	// navigation that then times out waiting for networkidle, or a run that
-	// fails later on, still leaves the cooldown behind. Iframes and
-	// subresources are ignored, and robots.txt is fetched outside the page
-	// (Node fetch, with the jar's cookies on a profile), so neither ever
-	// lands here.
+	// The main frame's latest navigation response is kept here first,
+	// whatever the cooldown store: a navigation that turns out to be a file
+	// download rejects goto() without returning its response, and this is
+	// where the download's content type and size come from (DownloadError).
+	// Then, for the cooldown, every main-frame navigation response's block —
+	// a 403/429/503 status (or a 2xx) — is recorded as it arrives, before
+	// goto() resolves, so a navigation that then times out waiting for
+	// networkidle, or a run that fails later on, still leaves the cooldown
+	// behind. Iframes and subresources are ignored, and robots.txt is fetched
+	// outside the page (Node fetch, with the jar's cookies on a profile), so
+	// neither ever lands here.
 	const seenResponses = new WeakSet();
+	let mainFrameResponse = null;
 	const onResponse = (response) => {
 		try {
-			if (!cooldown || seenResponses.has(response)) return;
-			seenResponses.add(response);
 			const request = response.request();
 			if (!request.isNavigationRequest()) return;
 			if (request.frame() !== page.mainFrame()) return;
+			if (seenResponses.has(response)) return;
+			seenResponses.add(response);
+			mainFrameResponse = response;
+			if (!cooldown) return;
 			const status = response.status();
 			const at = stateOrigin(response.url());
 			if (COOLDOWN_STATUSES.has(status)) {
@@ -1410,12 +1792,12 @@ export async function render(url, options = {}) {
 		let response;
 		let waitUntilFallback = null;
 		try {
-			response = await navigate(page, opts.waitUntil);
+			response = await navigateTo(opts.waitUntil);
 		} catch (err) {
 			if (opts.waitUntil !== "networkidle" || !/Timeout .*exceeded/.test(err.message)) {
 				throw err;
 			}
-			response = await navigate(page, "domcontentloaded", {
+			response = await navigateTo("domcontentloaded", {
 				retrySuppressed: true,
 			});
 			waitUntilFallback = { from: "networkidle", to: "domcontentloaded" };
