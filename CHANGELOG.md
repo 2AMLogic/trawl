@@ -9,6 +9,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Pages say when their iframes were not read, and can include them:
+  `--include-frames`, `{ includeFrames: true }` and MCP `include_frames`
+  (#255).** `-f text`, `-f markdown` and `-f html` read the page's own
+  document, so a page that put its document, form or viewer in an iframe
+  came back looking nearly empty with nothing to say so. When the page shows
+  an iframe with text in it — a visible frame, not a hidden or 1×1 helper,
+  not an empty one, and not one outside `--selector` — the CLI now prints
+  one line on stderr naming each such frame and how to ask for its text;
+  stdout is unchanged, byte for byte. `render()` returns the URLs as
+  `framesOmitted` on every `text`, `markdown` and `html` result (`[]`
+  without any), and MCP `fetch_page` carries the list in
+  `_meta.framesOmitted` and the advisory in its notice item, after the page
+  text. `--include-frames`, `{ includeFrames: true }` or `include_frames:
+  true` reads those frames in for `text` and `markdown`: each frame's text
+  follows the page's own, in the order of the page's `<iframe>` elements,
+  under a `--- frame: <url> ---` line, and the frames read leave the list
+  and the notice. The frames are the ones the page already loaded, read as
+  they stand: no request is made for a frame beyond the ones the page made
+  itself, so pacing, the page budget, `robots.txt` and cooldowns are
+  untouched, and a frame that fails to load or vanishes never fails the
+  page's read. `-f html` keeps its serialization and only reports; `-f
+  links`, `-f title` and `fetch_links` do not look at frames.
 - **HTTP Basic auth for one fetch: `--http-auth-file`, `{ httpAuth }` and MCP
   `http_auth` (#245).** A site that answers `401` with a
   `WWW-Authenticate: Basic` challenge can now be read. The CLI reads

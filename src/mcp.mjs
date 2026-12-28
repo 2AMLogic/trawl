@@ -19,6 +19,7 @@ import {
 	DEFAULT_MAX_SCROLLS,
 	FORMATS,
 	WAIT_UNTIL,
+	framesOmittedNotice,
 	normalizeScrollOptions,
 	normalizeScrollSteps,
 	render,
@@ -131,7 +132,18 @@ function pageLocation(url) {
 
 // One `[trawl: …]` line per unusual thing about the load; empty for a plain
 // page, which is the common case and must read exactly as it did before.
-export function loadNotices({ requested, status, url, waitUntilFallback }) {
+// `framesOmitted` is render()'s list of the iframes the page shows whose text
+// is not in the result (#255); `format` and `includeFrames` are the call's
+// own, and decide whether the line can tell the caller how to get that text.
+export function loadNotices({
+	requested,
+	status,
+	url,
+	waitUntilFallback,
+	framesOmitted,
+	format,
+	includeFrames,
+}) {
 	const notices = [];
 	if (typeof status === "number" && status >= 400) {
 		notices.push(
@@ -155,6 +167,13 @@ export function loadNotices({ requested, status, url, waitUntilFallback }) {
 				"the wait next time.]",
 		);
 	}
+	const frames = framesOmittedNotice(framesOmitted, {
+		format,
+		includeFrames,
+		optIn: "`include_frames: true`",
+		textFormats: '`format` "text" or "markdown"',
+	});
+	if (frames) notices.push(`[trawl: ${frames}]`);
 	return notices;
 }
 
@@ -299,6 +318,17 @@ export const TOOLS = [
 					description:
 						"CSS selector to block on before extracting, for content that " +
 						"appears after the initial paint.",
+				},
+				// fetch_page alone (#255): fetch_links keeps its contract.
+				include_frames: {
+					type: "boolean",
+					description:
+						"Also read the text of the page's visible iframes, with format " +
+						'"text" or "markdown": each frame\'s text follows the page\'s own ' +
+						"under a line naming its URL. Defaults to false, where those " +
+						"frames are only listed in _meta.framesOmitted and named in a " +
+						"notice after the page text. Reads frames the page already " +
+						"loaded, and loads nothing extra.",
 				},
 				...LOAD_CONTROL_PROPERTIES,
 				...SCROLL_PROPERTIES,
@@ -470,6 +500,9 @@ export function renderOptionsFor(name, args = {}) {
 			`Unknown format "${format}" (expected one of: ${FORMATS.join(", ")})`,
 		);
 	}
+	// `include_frames` (#255) is fetch_page's alone, and like the load
+	// controls is set only when supplied.
+	const includeFrames = name === "fetch_page" ? optionalBoolean(args, "include_frames") : undefined;
 	return {
 		url: requireString(args, "url", { required: true }),
 		options: {
@@ -478,6 +511,7 @@ export function renderOptionsFor(name, args = {}) {
 			...(name === "fetch_page" && {
 				waitForSelector: requireString(args, "wait_for"),
 			}),
+			...(includeFrames !== undefined && { includeFrames }),
 			...loadControlsFor(args),
 			...scrollControlsFor(args),
 			...httpAuthFor(args),
@@ -510,6 +544,9 @@ export async function callTool(name, args = {}, deps = {}) {
 			status: result.status,
 			url: result.url,
 			waitUntilFallback: result.waitUntilFallback,
+			framesOmitted: result.framesOmitted,
+			format: options.format,
+			includeFrames: options.includeFrames === true,
 		});
 		return {
 			// The page text first and exactly as extracted. Anything unusual
@@ -534,6 +571,13 @@ export async function callTool(name, args = {}, deps = {}) {
 				status: result.status ?? null,
 				finalUrl: result.url ?? null,
 				waitUntilFallback: result.waitUntilFallback ?? null,
+				// The URLs of the iframes the page shows whose text is not in
+				// the page text (#255). Only the formats that look at frames
+				// report it, so a links result, or a render that has none,
+				// carries no key at all.
+				...(Array.isArray(result.framesOmitted) && {
+					framesOmitted: result.framesOmitted,
+				}),
 			},
 		};
 	} catch (err) {

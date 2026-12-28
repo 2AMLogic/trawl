@@ -18,6 +18,7 @@ import {
 	cookieHeaderFor,
 	filterCookies,
 	parseCookies,
+	plural,
 } from "./cookies.mjs";
 import {
 	COOLDOWN_STATUSES,
@@ -829,6 +830,136 @@ async function extract(page, { format, selector, readability }) {
 	return parts.join("\n");
 }
 
+// --- iframes (#255) ----------------------------------------------------------
+//
+// `text`, `markdown` and `html` all read the main document only, so a page
+// that put its document, form or viewer in an iframe came back looking
+// nearly empty while the browser showed the content. Nothing here loads a
+// frame: the page's own iframes are read as they stand once the page has
+// been read, so a frame read makes no request of its own, needs no pacing,
+// budget or robots decision, and cannot change which page was fetched.
+
+// The formats that look at frames at all. `text` and `markdown` can append
+// a frame's text (`includeFrames`); `html` keeps its serialization and only
+// reports. `links` and `title` keep their contracts and never look.
+const FRAME_FORMATS = new Set(["text", "html", "markdown"]);
+
+// The smallest iframe that counts as shown. Hidden helpers are 0×0 or 1×1,
+// and `clientWidth`/`clientHeight` exclude the default 2px border, so a
+// 1×1 iframe measures 1 here, not 5.
+const MIN_FRAME_EDGE_PX = 2;
+
+// How long a frame's <body> may take to appear once the page has been read.
+// A frame still without one — a load that hangs, a document Chromium cannot
+// show as a page — is reported as unread rather than stalling the render on
+// Playwright's own 30s.
+const FRAME_READ_TIMEOUT_MS = 1000;
+
+// The line each frame's section starts with in `text` and `markdown` output:
+// where the frame's text begins, and which frame it is.
+const frameHeading = (url) => `--- frame: ${url} ---`;
+
+// The frames the page shows, in the order of their <iframe> elements, each
+// one loaded already. `root` is the page for the main document, and the
+// frame itself for the iframes nested inside one, which follow their own
+// frame. `scopes` are the elements a `--selector` matched in the main
+// document: an iframe outside every one of them is not part of what the
+// caller asked for. A frame that cannot be looked at — an element detached
+// meanwhile — is passed over, never an error: the page's read is done.
+async function shownFrames(root, scopes = null) {
+	const frames = [];
+	for (const handle of await root.locator("iframe").elementHandles()) {
+		const shown = await handle
+			.evaluate(
+				(el, { scopeList, minEdge }) =>
+					(scopeList === null || scopeList.some((s) => s === el || s.contains(el))) &&
+					getComputedStyle(el).visibility === "visible" &&
+					el.clientWidth >= minEdge &&
+					el.clientHeight >= minEdge,
+				{ scopeList: scopes, minEdge: MIN_FRAME_EDGE_PX },
+			)
+			.catch(() => false);
+		if (!shown) continue;
+		const frame = await handle.contentFrame().catch(() => null);
+		if (!frame) continue;
+		frames.push(frame, ...(await shownFrames(frame)));
+	}
+	return frames;
+}
+
+// One frame's text: `innerText` of its body, which is what the frame shows
+// with hidden content left out. Rejects when the frame has no body within
+// FRAME_READ_TIMEOUT_MS or was detached.
+async function frameText(frame) {
+	return await frame.locator("body").innerText({ timeout: FRAME_READ_TIMEOUT_MS });
+}
+
+// Which frames the result leaves out, and the sections of the ones it
+// carries. A frame with no text of its own — empty, or hidden inside — has
+// nothing to omit and is not reported. Null for a format that never looks.
+async function readFrames(page, { format, selector, readability, includeFrames }) {
+	if (!FRAME_FORMATS.has(format)) return null;
+	const append = Boolean(includeFrames) && format !== "html";
+	const scopes = selector ? await page.locator(selector).elementHandles() : null;
+	const framesOmitted = [];
+	const sections = [];
+	for (const frame of await shownFrames(page, scopes)) {
+		const url = frame.url();
+		// Text first, whatever the format: whether the frame has any is what
+		// makes it worth reporting, and for `text` it is the section itself.
+		const text = await frameText(frame).catch(() => null);
+		if (text === null) {
+			framesOmitted.push(url);
+			continue;
+		}
+		if (text.trim() === "") continue;
+		if (!append) {
+			framesOmitted.push(url);
+			continue;
+		}
+		const content =
+			format === "text" ? text : await extractMarkdown(frame, { readability }).catch(() => null);
+		// A frame that would not convert is left out and said so; one that
+		// converts to nothing had nothing to add.
+		if (content?.trim()) sections.push(`${frameHeading(url)}\n${content}`);
+		else if (content === null) framesOmitted.push(url);
+	}
+	return { framesOmitted, sections };
+}
+
+// The page's own text, then each frame's section after it, a blank line
+// between. Without a section the text is returned exactly as extracted —
+// the default output, byte for byte; a blank part (an empty page, a frame
+// that converted to nothing) leaves no gap of its own.
+function withFrameSections(text, sections = []) {
+	if (sections.length === 0) return text;
+	return [text, ...sections].filter((part) => part.trim() !== "").join("\n\n");
+}
+
+// The one advisory for the frames a result leaves out (#255), or null when
+// it leaves out none. Shared by the CLI (its stderr line) and the MCP server
+// (its notice item) so the two cannot drift. `optIn` names the surface's own
+// opt-in and `textFormats` its spellings of the two formats that can carry
+// frame text; both are read only when the opt-in would change the result.
+// With `includeFrames` already on for a format that carries text, what is
+// left is the frames the render failed to read, and no advice applies.
+export function framesOmittedNotice(
+	urls,
+	{ format, includeFrames, optIn, textFormats } = {},
+) {
+	if (!urls?.length) return null;
+	const n = urls.length;
+	const list = ` (${urls.join(", ")})`;
+	if (includeFrames && format !== "html") {
+		return `${plural(n, "iframe")} with text could not be read${list}.`;
+	}
+	const how = format === "html" ? `${optIn} with ${textFormats}` : optIn;
+	return (
+		`${plural(n, "iframe")} with text ${n === 1 ? "was" : "were"} not read${list}. ` +
+		`Pass ${how} to include their text.`
+	);
+}
+
 export async function render(url, options = {}) {
 	const opts = { ...DEFAULTS, ...options };
 	// `md` is an alias, not a format: normalize here so library callers get the
@@ -1370,7 +1501,11 @@ export async function render(url, options = {}) {
 		// returns whole, and they cannot be recovered from the joined text.
 		const extracted = await extract(page, opts);
 		const links = Array.isArray(extracted) ? extracted : undefined;
-		const body = links ? links.join("\n") : extracted;
+		// Frames (#255) are read after the page, from the same loaded DOM.
+		// A frame section follows the page's own text, so that text keeps its
+		// place at the top of the body and nothing of it is displaced.
+		const frames = links ? null : await readFrames(page, opts);
+		const body = links ? links.join("\n") : withFrameSections(extracted, frames?.sections);
 
 		// Screenshots ride along on the same navigation as the text output —
 		// one page load, both artifacts. Playwright writes and PNG-encodes the
@@ -1407,6 +1542,11 @@ export async function render(url, options = {}) {
 			scrollsPerformed: scrollSteps.length,
 			// Only for `format: "links"`: the records `body` was joined from.
 			...(links && { links }),
+			// Only for `text`, `html` and `markdown` (#255): the URLs of the
+			// iframes the page shows whose text is not in `body`, in the order
+			// of their <iframe> elements. Empty without any, and with
+			// `includeFrames` once every such frame has been read in.
+			...(frames && { framesOmitted: frames.framesOmitted }),
 		};
 	} catch (err) {
 		// Whatever the closing browser made the pending step report (a
