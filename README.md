@@ -47,6 +47,10 @@ trawl mcp                  Serve fetch_page/fetch_links over MCP (stdio)
   -f, --format <fmt>       text | html | links | title | markdown (md)
                                                                (default: text)
       --no-readability     Skip article extraction for -f markdown
+      --include-frames     Also read the text of the page's visible iframes
+                            in -f text and -f markdown. Each frame's text
+                            follows the page's own under its URL or an inline
+                            frame label. By default stderr lists those frames
   -s, --selector <css>     Extract only this element
   -w, --wait-for <css>     Block until this selector appears
       --click <css>        Click the first match after load, before
@@ -256,6 +260,43 @@ lists, links, and fenced code all survive. Readability is tuned for articles
 and can eat the content on docs sites and single-column apps — pass
 `--no-readability` to convert the page as-is, or use `-f text`, which is never
 filtered.
+
+### Iframes
+
+`-f text`, `-f markdown` and `-f html` read the page's own document. A page
+that puts its document, form or viewer in an iframe used to come back looking
+nearly empty, with nothing to say so. When the page shows an iframe that has
+text in it — a visible frame at least 2 pixels wide and tall, not a
+hidden or 1×1 helper, and not one holding nothing — trawl now says so on
+stderr, naming each such frame:
+
+```
+trawl: 2 iframes with text were not read (https://example.com/doc, https://viewer.example.net/1). Pass --include-frames to include their text.
+```
+
+`--include-frames` reads those frames in. Each frame's text follows the page's
+own text, in the order of the page's `<iframe>` elements, under a line saying
+where it begins and which frame it is:
+
+```
+--- frame: https://example.com/doc ---
+The frame's text, as shown…
+```
+
+For a `data:` URL, the notice, metadata and heading use a short label such
+as `data: (iframe 1)`. The number is the frame's position among the visible
+iframes in scope, starting at 1. The label leaves out the embedded document.
+
+Markdown gets the same sections with the frame converted the same way as the
+page (`--no-readability` applies to frames too). Nothing extra is fetched to
+do this: the frames are the ones the page itself already loaded, read as they
+stand, so the run makes no request beyond the page's own and its pacing, page
+budget, `robots.txt` and cooldown behavior are unchanged. A frame that fails
+to load or disappears leaves the page and its other frames readable.
+`-s/--selector` includes a selected iframe and frames inside the selection,
+including those in open shadow roots. `-f html` keeps the page's exact
+markup, including any inline `src` attributes, and reports omitted frames
+on stderr. `-f links` and `-f title` skip frame extraction.
 
 ### Pages that never go idle
 
@@ -762,6 +803,24 @@ const { body, scrollsPerformed } = await render("https://example.com/listing", {
 });
 ```
 
+A page's iframes are reported the same way the CLI reports them (see
+[Iframes](#iframes)): for `text`, `markdown` and `html`, every result carries
+`framesOmitted`, the URLs or inline labels of visible iframes whose text is
+not in `body`, in the order of the page's `<iframe>` elements. The list is
+`[]` when there are none. Only the boolean `true` in `{ includeFrames: true }`
+appends frame text to `text` and `markdown` under a `--- frame: <url> ---`
+line. For `html`, the frames stay listed.
+`links` and `title` results have no `framesOmitted` at all. The frames are the
+ones the page already loaded, read as they stand: the call makes no request
+beyond the ones it made before. `framesOmittedNotice` is exported for the
+CLI's advisory text, if you want the same wording:
+
+```js
+const { body, framesOmitted } = await render("https://example.com/doc", {
+  includeFrames: true,
+});
+```
+
 `render()` paces its `http(s)` requests across calls and processes the same
 way the CLI does (see [Etiquette](#etiquette)): `{ minIntervalMs }` sets the
 per-origin floor (default 3000, 0–60000; omitted, the default floor also
@@ -846,7 +905,7 @@ talked into pressing things on it.
 
 | Tool | Arguments |
 | --- | --- |
-| `fetch_page` | `url`, `format?` (`text`\|`html`\|`links`\|`title`\|`markdown`), `selector?`, `wait_for?`, `wait_until?` (`load`\|`domcontentloaded`\|`networkidle`), `settle_ms?`, `timeout_ms?`, `scroll?`, `max_scrolls?`, `respect_robots?`, `http_auth?` (`{ username, password }`) |
+| `fetch_page` | `url`, `format?` (`text`\|`html`\|`links`\|`title`\|`markdown`), `selector?`, `wait_for?`, `include_frames?`, `wait_until?` (`load`\|`domcontentloaded`\|`networkidle`), `settle_ms?`, `timeout_ms?`, `scroll?`, `max_scrolls?`, `respect_robots?`, `http_auth?` (`{ username, password }`) |
 | `fetch_links` | `url`, `selector?`, `wait_until?` (`load`\|`domcontentloaded`\|`networkidle`), `settle_ms?`, `timeout_ms?`, `scroll?`, `max_scrolls?`, `respect_robots?`, `http_auth?` (`{ username, password }`) |
 
 `respect_robots` is a boolean and defaults to false: `robots.txt` is advisory.
@@ -906,6 +965,23 @@ was downgraded (the page may be incomplete). An error page is still returned
 as content, never a tool error. The page text is unchanged and always first
 (`content[0]` is what the page said), and the notice is never cut by the
 character budget. A plain page returns a single content item.
+
+Frames work as in the CLI (see [Iframes](#iframes)). A `fetch_page` result for
+`format` `text`, `markdown` or `html` carries `_meta.framesOmitted`, the list
+of iframe URLs or inline labels for omitted frame text, in the
+order of the page's `<iframe>` elements (`[]` when there are none); `links`
+and `title` results have no such key, and neither does `fetch_links`. When
+the list is not empty the notice item says so and names the opt-in —
+`[trawl: 2 iframes with text were not read (…). Pass \`include_frames: true\`
+to include their text.]` — and the page text never carries a frame's text
+unasked. `include_frames` is a boolean, `false` by default, and `fetch_page`'s
+alone: with `true`, each frame's text follows the page's own under its
+`--- frame: <url> ---` line, the frames read disappear from the list and the
+notice, and with nothing else unusual about the load the result is back to a
+single content item. With `format` `html` the flag changes nothing and the
+notice names the two formats that can carry the text. Nothing is fetched to
+read a frame beyond what the page fetched itself, and a frame that fails to
+load is passed over, never a tool error.
 
 ## Why not X?
 

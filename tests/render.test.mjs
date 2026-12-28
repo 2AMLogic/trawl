@@ -15,7 +15,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { selectors } from "playwright-core";
+import { chromium, selectors } from "playwright-core";
 import { createBudgetStore } from "../src/budget.mjs";
 import { createCooldownStore } from "../src/cooldown.mjs";
 import {
@@ -24,14 +24,17 @@ import {
 	WAIT_UNTIL,
 	detectAuthWall,
 	detectChallenge,
+	framesOmittedNotice,
 	render,
 } from "../src/render.mjs";
 import {
 	assertSpaced,
+	binLink,
 	browserOpts as opts,
 	fixtureUrl as sharedFixtureUrl,
 	listen,
 	recordedStart,
+	runBin,
 	serve,
 	tmpFile as sharedTmpFile,
 } from "./helpers.mjs";
@@ -2017,4 +2020,537 @@ test("cookies: the Cookie header is not forwarded on a cross-origin robots.txt r
 		await source.close();
 		await target.close();
 	}
+});
+
+// --- iframes (#255) ----------------------------------------------------------
+//
+// `text`, `markdown` and `html` read the main document only, so a page that
+// put its document, form or viewer in an iframe came back nearly empty with
+// nothing to say so. The frames the page shows are now reported — as
+// `framesOmitted`, as a stderr line on the CLI — and `includeFrames` opts
+// their text in. All of it reads the page as already loaded: a frame read
+// makes no request beyond the ones the page itself made.
+
+// An article, so the frame goes through Readability's article branch on the
+// Markdown default path (and drops its nav chrome there, which tells the two
+// paths apart in the assertions below).
+const FRAME_DOC = `<!doctype html>
+<title>Frame title</title>
+<nav>Frame nav chrome</nav>
+<article><h2>Frame heading</h2><p>${PROSE}</p><p>Frame one text.</p></article>`;
+
+const OTHER_FRAME_DOC =
+	"<!doctype html><title>Other</title><p>Other origin frame text.</p>";
+
+const parentPage = (frames) => `<!doctype html>
+<title>Outer</title>
+<h1>Outer heading</h1>
+${frames}
+<p>After</p>`;
+
+// A shown iframe, 300×100 unless the caller sizes it.
+const shown = (src, attrs = 'width="300" height="100"') =>
+	`<iframe src="${src}" ${attrs}></iframe>`;
+
+// The loopback fixture from the issue: a same-origin frame between the
+// parent's own text, and one on a second loopback origin after it. Both
+// servers log their hits, so the request logs of two modes can be compared.
+async function frameFixture() {
+	const other = await serve({ "/other-frame": OTHER_FRAME_DOC });
+	const site = await serve({
+		"/frame": FRAME_DOC,
+		"/": parentPage(`${shown("/frame")}<p>Between</p>${shown(`${other.origin}/other-frame`)}`),
+	});
+	return {
+		url: `${site.origin}/`,
+		frameUrl: `${site.origin}/frame`,
+		otherUrl: `${other.origin}/other-frame`,
+		hits: () => [...site.hits, ...other.hits].map((h) => h.path).sort(),
+		close: async () => {
+			await site.close();
+			await other.close();
+		},
+	};
+}
+
+const occurrences = (haystack, needle) => haystack.split(needle).length - 1;
+
+// A URL as a RegExp source: its dots and slashes are literal here.
+const escapeRe = (url) => url.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+// The body with every frame section cut off: what the page itself said.
+const parentOnly = (body) => body.split("\n\n--- frame: ")[0];
+
+test("default: text, markdown and html keep the page's own body and report both frames, second origin included", opts, async () => {
+	const f = await frameFixture();
+	try {
+		for (const format of ["text", "markdown", "html"]) {
+			const result = await render(f.url, { format });
+			const what = `${format}: ${JSON.stringify(result.body)}`;
+			// The page's own text, whole, and not a character of a frame's.
+			assert.match(result.body, /Outer heading/, what);
+			assert.match(result.body, /Between/, what);
+			assert.match(result.body, /After/, what);
+			assert.doesNotMatch(result.body, /Frame one text|Frame heading|Other origin frame text/, what);
+			// Only presence and URLs: the order of the <iframe> elements.
+			assert.deepEqual(result.framesOmitted, [f.frameUrl, f.otherUrl], what);
+		}
+		// Only the boolean true opts in, even for a truthy string.
+		for (const includeFrames of [false, "false"]) {
+			const off = await render(f.url, { includeFrames });
+			assert.deepEqual(off.framesOmitted, [f.frameUrl, f.otherUrl]);
+			assert.doesNotMatch(off.body, /Frame one text|Other origin frame text/);
+		}
+		// Byte for byte, whitespace included: a scope whose text is blank
+		// comes back exactly as extracted, whatever the flag says.
+		const blank = fixtureUrl(
+			`<!doctype html><title>T</title><pre id="blank">   </pre>`,
+			"blank.html",
+		);
+		for (const includeFrames of [undefined, true]) {
+			const { body } = await render(blank, { selector: "#blank", includeFrames });
+			assert.equal(body, "   ");
+		}
+	} finally {
+		await f.close();
+	}
+});
+
+test("links and title keep their contracts: no frame surface at all", opts, async () => {
+	const f = await frameFixture();
+	try {
+		for (const format of ["links", "title"]) {
+			const result = await render(f.url, { format, includeFrames: true });
+			assert.equal(result.framesOmitted, undefined, format);
+			assert.ok(!("framesOmitted" in result), format);
+			assert.doesNotMatch(result.body, /Frame one text|Other origin frame text/, format);
+		}
+	} finally {
+		await f.close();
+	}
+});
+
+test("includeFrames: text appends each frame's text once, in iframe order, under a line naming its URL", opts, async () => {
+	const f = await frameFixture();
+	try {
+		const { body, framesOmitted } = await render(f.url, { includeFrames: true });
+		assert.deepEqual(framesOmitted, []);
+		// The page's own text still leads, exactly as without the flag.
+		const plain = await render(f.url, {});
+		assert.equal(parentOnly(body), plain.body, JSON.stringify(body));
+		// Then each frame, after the page and in the order of its elements.
+		const first = body.indexOf(`--- frame: ${f.frameUrl} ---`);
+		const second = body.indexOf(`--- frame: ${f.otherUrl} ---`);
+		assert.ok(first > plain.body.indexOf("After"), body);
+		assert.ok(second > first, body);
+		assert.equal(occurrences(body, "--- frame: "), 2, body);
+		// A section is its line, then the frame's text as shown — once each.
+		assert.equal(occurrences(body, "Frame one text."), 1, body);
+		assert.equal(occurrences(body, "Other origin frame text."), 1, body);
+		assert.match(body.slice(first), new RegExp(`^--- frame: ${escapeRe(f.frameUrl)} ---\nFrame nav chrome\nFrame heading\n\n`));
+		assert.ok(
+			body.slice(second).startsWith(`--- frame: ${f.otherUrl} ---\nOther origin frame text.`),
+			body,
+		);
+	} finally {
+		await f.close();
+	}
+});
+
+test("includeFrames: markdown appends frame sections on the Readability path and with readability: false", opts, async () => {
+	const f = await frameFixture();
+	try {
+		for (const readability of [true, false]) {
+			const what = `readability ${readability}`;
+			const { body, framesOmitted } = await render(f.url, {
+				format: "markdown",
+				includeFrames: true,
+				readability,
+			});
+			assert.deepEqual(framesOmitted, [], what);
+			assert.match(parentOnly(body), /Outer heading/, what);
+			const first = body.indexOf(`--- frame: ${f.frameUrl} ---`);
+			const second = body.indexOf(`--- frame: ${f.otherUrl} ---`);
+			assert.ok(first > body.indexOf("After") && second > first, `${what}: ${body}`);
+			assert.equal(occurrences(body, "--- frame: "), 2, what);
+			assert.equal(occurrences(body, "Frame one text."), 1, what);
+			assert.equal(occurrences(body, "Other origin frame text."), 1, what);
+			// A frame Readability kept leads with its title heading; the
+			// as-is conversion has no such line. Both start with the section
+			// line, and carry the frame's own heading, as Markdown.
+			assert.match(body.slice(first), /^--- frame: [^\n]+ ---\n/, `${what}: ${body}`);
+			assert.match(body.slice(first), /#+ Frame heading\n/, `${what}: ${body}`);
+			// The default path went through Readability, which dropped the
+			// frame's nav chrome; --no-readability converts the frame as-is.
+			if (readability) assert.doesNotMatch(body, /Frame nav chrome/, what);
+			else assert.match(body, /Frame nav chrome/, what);
+		}
+	} finally {
+		await f.close();
+	}
+});
+
+test("negative controls: hidden, 1×1 and empty iframes are not reported, and one outside a --selector is ignored", opts, async () => {
+	const controls = parentPage(
+		[
+			shown("/frame", ' style="display:none"'),
+			shown("/frame", ' width="1" height="1"'),
+			shown("/frame", ' style="visibility:hidden"'),
+			shown("/empty-frame"),
+			shown("/frame", ' style="width:0;height:0;border:0"'),
+		].join("\n"),
+	);
+	// One frame with text inside the scope, one with text outside it.
+	const scoped = `<!doctype html><title>Scoped</title>
+<section id="main"><p>Main text</p>${shown("/frame")}</section>
+${shown("/second-frame")}<p>After</p>`;
+	const site = await serve({
+		"/frame": FRAME_DOC,
+		"/second-frame": "<!doctype html><title>Second</title><p>Second frame text.</p>",
+		"/empty-frame": "<!doctype html><title>Empty</title>",
+		"/controls": controls,
+		"/scoped": scoped,
+	});
+	try {
+		for (const includeFrames of [false, true]) {
+			const result = await render(`${site.origin}/controls`, { includeFrames });
+			const what = `controls includeFrames ${includeFrames}: ${JSON.stringify(result.body)}`;
+			// Nothing shown with text in it: no advisory, and no section.
+			assert.deepEqual(result.framesOmitted, [], what);
+			assert.doesNotMatch(result.body, /Frame one text|--- frame:/, what);
+			assert.match(result.body, /After/, what);
+		}
+		// A frame outside the requested extraction scope is not the caller's:
+		// neither reported, nor read in.
+		const outside = await render(`${site.origin}/scoped`, { selector: "#main" });
+		assert.deepEqual(outside.framesOmitted, [`${site.origin}/frame`]);
+		assert.equal(outside.body.trim(), "Main text");
+		const inside = await render(`${site.origin}/scoped`, {
+			selector: "#main",
+			includeFrames: true,
+		});
+		assert.deepEqual(inside.framesOmitted, []);
+		assert.equal(occurrences(inside.body, "--- frame: "), 1);
+		assert.match(inside.body, new RegExp(`--- frame: ${escapeRe(`${site.origin}/frame`)} ---\\nFrame nav chrome\\nFrame heading`));
+		assert.doesNotMatch(inside.body, /Second frame text/);
+		// Without a selector every shown frame is the caller's, outside ones too.
+		const all = await render(`${site.origin}/scoped`, {});
+		assert.deepEqual(all.framesOmitted, [`${site.origin}/frame`, `${site.origin}/second-frame`]);
+	} finally {
+		await site.close();
+	}
+});
+
+test("a selector scopes iframes across open shadow roots, including a directly selected iframe", opts, async () => {
+	const site = await serve({
+		"/": parentPage(`
+			<section id="article"><span>Article text</span><div id="host"></div></section>
+			${shown("/outside")}
+			<script>
+				const root = document.querySelector("#host").attachShadow({ mode: "open" });
+				root.innerHTML = '<div id="nested"></div>';
+				root.querySelector("#nested").attachShadow({ mode: "open" }).innerHTML =
+					'<iframe id="inside" src="/inside"></iframe>';
+			</script>`),
+		"/inside": "<p>Inside article.</p>",
+		"/outside": "<p>Outside article.</p>",
+	});
+	try {
+		for (const selector of ["#article", "#article, #nested", "#inside"]) {
+			const plain = await render(site.origin, { selector });
+			assert.deepEqual(plain.framesOmitted, [`${site.origin}/inside`], selector);
+		}
+		const read = await render(site.origin, { selector: "#article", includeFrames: true });
+		assert.deepEqual(read.framesOmitted, []);
+		assert.match(read.body, /Article text/);
+		assert.equal(occurrences(read.body, "Inside article."), 1);
+		assert.doesNotMatch(read.body, /Outside article/);
+	} finally {
+		await site.close();
+	}
+});
+
+test("frame text comes from the rendered document, including SVGs without an HTML body", opts, async () => {
+	const svg = (content) => (_req, res) => {
+		res.writeHead(200, { "content-type": "image/svg+xml" });
+		res.end(`<svg xmlns="http://www.w3.org/2000/svg">${content}</svg>`);
+	};
+	const site = await serve({
+		"/": parentPage(["/hidden", "/circle", "/label"].map((src) => shown(src)).join("")),
+		"/hidden": '<body style="display:none"><p>Hidden paragraph.</p></body>',
+		"/circle": svg('<title>Hidden title</title><circle r="20"/>'),
+		"/label": svg('<text x="10" y="30">Visible label</text>'),
+	});
+	try {
+		const plain = await render(site.origin);
+		assert.deepEqual(plain.framesOmitted, [`${site.origin}/label`]);
+		for (const format of ["text", "markdown"]) {
+			const read = await render(site.origin, { format, includeFrames: true });
+			assert.deepEqual(read.framesOmitted, []);
+			assert.equal(occurrences(read.body, "Visible label"), 1);
+			assert.doesNotMatch(read.body, /Hidden paragraph|Hidden title/);
+		}
+	} finally {
+		await site.close();
+	}
+});
+
+test("inline frame identifiers keep data URL payloads out of CLI diagnostics and section headings", opts, async () => {
+	const site = await serve({
+		"/": parentPage(shown("data:text/plain,InsideFrameOnly") + shown("data:text/html,%3Cp%3ESecond%3C/p%3E")),
+	});
+	const { link, cleanup } = binLink("trawl-inline-");
+	try {
+		const plain = await runBin(link, [site.origin]);
+		assert.equal(plain.code, 0, plain.stderr);
+		assert.doesNotMatch(plain.stdout, /InsideFrameOnly|Second/);
+		assert.match(plain.stderr, /\(data: \(iframe 1\), data: \(iframe 2\)\)/);
+		assert.doesNotMatch(plain.stderr, /InsideFrameOnly|Second|%3C/);
+		for (const format of ["text", "markdown"]) {
+			const read = await render(site.origin, { format, includeFrames: true });
+			assert.deepEqual(read.framesOmitted, []);
+			assert.match(read.body, /--- frame: data: \(iframe 1\) ---\nInsideFrameOnly/);
+			assert.match(read.body, /--- frame: data: \(iframe 2\) ---\nSecond/);
+		}
+	} finally {
+		cleanup();
+		await site.close();
+	}
+});
+
+test("reading frames makes no request of its own: default and includeFrames log the same hits", opts, async () => {
+	const f = await frameFixture();
+	try {
+		// One run's requests: robots.txt, the parent, and the two frames the
+		// parent itself embeds. Each further run adds exactly the same.
+		const oneRun = ["/", "/frame", "/other-frame", "/robots.txt"];
+		const after = (runs) => Array(runs).fill(oneRun).flat().sort();
+		await render(f.url, {});
+		assert.deepEqual(f.hits(), after(1));
+		await render(f.url, { includeFrames: true });
+		assert.deepEqual(f.hits(), after(2));
+		await render(f.url, { format: "markdown", includeFrames: true });
+		assert.deepEqual(f.hits(), after(3));
+	} finally {
+		await f.close();
+	}
+});
+
+// Use render's browserType seam to control the transition between Playwright
+// calls on a real child. No timers or guesses about when extraction starts.
+function browserWithChild(url, install) {
+	return {
+		async launch(options) {
+			const browser = await chromium.launch(options);
+			return {
+				close: () => browser.close(),
+				async newContext(options) {
+					const context = await browser.newContext(options);
+					context.on("framenavigated", (frame) => {
+						if (frame.url() === url) install(frame);
+					});
+					return context;
+				},
+			};
+		},
+	};
+}
+
+test("a child detaching during iframe discovery leaves the parent and sibling readable", opts, async () => {
+	const site = await serve({
+		"/": parentPage(shown("/gone") + shown("/sibling")),
+		"/gone": "<p>Gone.</p>",
+		"/sibling": "<p>Still here.</p>",
+	});
+	try {
+		for (const includeFrames of [false, true]) {
+			let detached = false;
+			const browserType = browserWithChild(`${site.origin}/gone`, (frame) => {
+				const locator = frame.locator.bind(frame);
+				frame.locator = (selector) => {
+					const result = locator(selector);
+					if (selector !== "iframe") return result;
+					const discover = result.elementHandles.bind(result);
+					result.elementHandles = async () => {
+						await frame.page().evaluate(() => document.querySelector("iframe").remove());
+						detached = true;
+						return discover();
+					};
+					return result;
+				};
+			});
+			const read = await render(site.origin, { browserType, includeFrames });
+			assert.ok(detached);
+			assert.match(read.body, /Outer heading/);
+			assert.doesNotMatch(read.body, /Gone\./);
+			const sibling = `${site.origin}/sibling`;
+			assert.deepEqual(read.framesOmitted, includeFrames ? [] : [sibling]);
+			if (includeFrames) assert.ok(read.body.includes(`--- frame: ${sibling} ---\nStill here.`));
+		}
+	} finally {
+		await site.close();
+	}
+});
+
+test("frame navigation before extraction pairs the new URL with the new text and Markdown", opts, async () => {
+	const site = await serve({
+		"/": parentPage(shown("/old")),
+		"/old": "<p>Old document.</p>",
+		"/new": "<p>New document.</p>",
+	});
+	try {
+		for (const options of [{}, { format: "markdown" }, { format: "markdown", readability: false }]) {
+			const browserType = browserWithChild(`${site.origin}/old`, (frame) => {
+				const evaluate = frame.evaluate.bind(frame);
+				frame.evaluate = async (...args) => {
+					await frame.goto(`${site.origin}/new`);
+					return evaluate(...args);
+				};
+			});
+			const read = await render(site.origin, { ...options, browserType, includeFrames: true });
+			assert.deepEqual(read.framesOmitted, []);
+			assert.ok(read.body.includes(`--- frame: ${site.origin}/new ---\n`), read.body);
+			assert.match(read.body, /New document\./);
+			assert.doesNotMatch(read.body, /\/old|Old document/);
+		}
+	} finally {
+		await site.close();
+	}
+});
+
+test("a frame that fails to load or answers 404 never fails the page's own read", opts, async () => {
+	// A port with nothing listening: Chromium's error frame has no text.
+	const refused = await listen(createServer());
+	await refused.close();
+	const site = await serve({
+		"/gone": (_req, res) => {
+			res.writeHead(404, { "content-type": "text/html" });
+			res.end(FRAME_DOC);
+		},
+		"/": parentPage(`${shown("/gone")}${shown(`${refused.origin}/down`)}`),
+	});
+	try {
+		const plain = await render(`${site.origin}/`, {});
+		assert.equal(plain.status, 200);
+		assert.match(plain.body, /Outer heading/);
+		// The 404 frame shows a document with text, so it is one; the refused
+		// one shows nothing, so it is not.
+		assert.deepEqual(plain.framesOmitted, [`${site.origin}/gone`]);
+		const included = await render(`${site.origin}/`, { includeFrames: true });
+		assert.equal(included.status, 200);
+		assert.deepEqual(included.framesOmitted, []);
+		assert.equal(occurrences(included.body, "Frame one text."), 1);
+		assert.equal(occurrences(included.body, "--- frame: "), 1);
+	} finally {
+		await site.close();
+	}
+});
+
+test("a nested iframe is reported after the frame that holds it, and read the same way", opts, async () => {
+	const site = await serve({
+		"/inner": "<!doctype html><title>Inner</title><p>Inner frame text.</p>",
+		"/outer": `<!doctype html><title>Outer frame</title><p>Outer frame text.</p>${shown("/inner")}`,
+		"/": parentPage(shown("/outer")),
+	});
+	try {
+		const plain = await render(`${site.origin}/`, {});
+		assert.deepEqual(plain.framesOmitted, [`${site.origin}/outer`, `${site.origin}/inner`]);
+		const included = await render(`${site.origin}/`, { includeFrames: true });
+		assert.deepEqual(included.framesOmitted, []);
+		const outer = included.body.indexOf(`--- frame: ${site.origin}/outer ---`);
+		const inner = included.body.indexOf(`--- frame: ${site.origin}/inner ---`);
+		assert.ok(outer > included.body.indexOf("After") && inner > outer, included.body);
+		assert.equal(occurrences(included.body, "Outer frame text."), 1);
+		assert.equal(occurrences(included.body, "Inner frame text."), 1);
+	} finally {
+		await site.close();
+	}
+});
+
+test("the CLI names omitted frames on stderr, and --include-frames moves their text to stdout", opts, async () => {
+	const f = await frameFixture();
+	const { link, cleanup } = binLink("trawl-frames-");
+	const run = (args) => runBin(link, [f.url, ...args]);
+	try {
+		const advisory = (how) =>
+			`trawl: 2 iframes with text were not read (${f.frameUrl}, ${f.otherUrl}). Pass ${how} to include their text.\n`;
+		// Default: stdout is the page's own content, and stderr says what is
+		// missing from it and how to ask for it — once.
+		for (const args of [[], ["-f", "markdown"], ["--no-readability"]]) {
+			const r = await run(args);
+			assert.equal(r.code, 0, r.stderr);
+			assert.equal(r.stderr, advisory("--include-frames"), args.join(" "));
+			assert.match(r.stdout, /Outer heading/);
+			assert.doesNotMatch(r.stdout, /Frame one text|Other origin frame text/, args.join(" "));
+		}
+		// Opt-in: the frames join stdout, each under its line, and stderr is
+		// silent. As text, the section is the frame's text as shown.
+		const text = await run(["--include-frames"]);
+		assert.equal(text.code, 0, text.stderr);
+		assert.equal(text.stderr, "");
+		assert.match(text.stdout, /Outer heading/);
+		assert.match(text.stdout, new RegExp(`--- frame: ${escapeRe(f.frameUrl)} ---\\nFrame nav chrome\\nFrame heading`));
+		assert.match(text.stdout, new RegExp(`--- frame: ${escapeRe(f.otherUrl)} ---\\nOther origin frame text\\.`));
+		assert.equal(occurrences(text.stdout, "--- frame: "), 2);
+		// On both Markdown paths, and through the `md` alias: the frame's
+		// heading comes through as Markdown. Readability drops the frame's nav
+		// chrome and leads with its title; --no-readability keeps the chrome.
+		for (const [args, chrome] of [
+			[["-f", "markdown", "--include-frames"], false],
+			[["-f", "md", "--include-frames", "--no-readability"], true],
+		]) {
+			const r = await run(args);
+			const what = args.join(" ");
+			assert.equal(r.code, 0, r.stderr);
+			assert.equal(r.stderr, "", what);
+			assert.match(r.stdout, /Outer heading/, what);
+			assert.match(r.stdout, new RegExp(`--- frame: ${escapeRe(f.frameUrl)} ---\\n`), what);
+			assert.match(r.stdout, /#+ Frame heading\n/, what);
+			assert.match(r.stdout, new RegExp(`--- frame: ${escapeRe(f.otherUrl)} ---\\n(?:# [^\\n]+\\n\\n)?Other origin frame text\\.`), what);
+			assert.equal(occurrences(r.stdout, "--- frame: "), 2, what);
+			assert.equal(r.stdout.includes("Frame nav chrome"), chrome, what);
+		}
+		// HTML keeps its serialization: the advisory stays, and names the two
+		// formats that can carry the text instead of offering the flag alone.
+		const html = await run(["-f", "html"]);
+		assert.equal(html.code, 0, html.stderr);
+		assert.equal(html.stderr, advisory("--include-frames with -f text or -f markdown"));
+		assert.match(html.stdout, /<iframe src="\/frame"/);
+		assert.equal((await run(["-f", "html", "--include-frames"])).stdout, html.stdout);
+		// Links and titles have no frame surface: no advisory, flag or not.
+		for (const args of [["-f", "links"], ["-f", "title", "--include-frames"]]) {
+			const r = await run(args);
+			assert.equal(r.code, 0, r.stderr);
+			assert.equal(r.stderr, "", args.join(" "));
+		}
+	} finally {
+		cleanup();
+		await f.close();
+	}
+});
+
+test("framesOmittedNotice: one advisory for the CLI and MCP to share, and none without frames", () => {
+	const urls = ["http://127.0.0.1:1/frame"];
+	const two = [...urls, "http://127.0.0.1:2/other-frame"];
+	const base = { format: "text", includeFrames: false, optIn: "--include-frames", textFormats: "-f text or -f markdown" };
+	assert.equal(framesOmittedNotice([], base), null);
+	assert.equal(framesOmittedNotice(undefined, base), null);
+	assert.equal(
+		framesOmittedNotice(urls, base),
+		"1 iframe with text was not read (http://127.0.0.1:1/frame). Pass --include-frames to include their text.",
+	);
+	assert.equal(
+		framesOmittedNotice(two, { ...base, format: "markdown" }),
+		"2 iframes with text were not read (http://127.0.0.1:1/frame, http://127.0.0.1:2/other-frame). Pass --include-frames to include their text.",
+	);
+	// HTML cannot carry the text, opted in or not: the advice names the formats.
+	assert.equal(
+		framesOmittedNotice(two, { ...base, format: "html", includeFrames: true }),
+		"2 iframes with text were not read (http://127.0.0.1:1/frame, http://127.0.0.1:2/other-frame). Pass --include-frames with -f text or -f markdown to include their text.",
+	);
+	// Opted in for a format that carries text, what is left could not be read.
+	assert.equal(
+		framesOmittedNotice(urls, { ...base, includeFrames: true }),
+		"1 iframe with text could not be read (http://127.0.0.1:1/frame).",
+	);
 });
