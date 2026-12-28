@@ -385,9 +385,11 @@ captures the whole scroll height instead of just the viewport, and
 
 ### Downloads
 
-A URL that turns out to be a file — a PDF or CSV by its `Content-Type`,
-anything sent with `Content-Disposition: attachment`, directly or after a
-redirect — cannot be rendered. Instead of the browser's own "Download is
+A URL for which the browser starts a download — a CSV or ZIP by its
+`Content-Type`, anything sent with `Content-Disposition: attachment`, directly
+or after a redirect — cannot be rendered. An inline PDF is one in the headless
+shell (the default install); a full Chrome/Chromium opens it in its viewer
+instead, so that run succeeds. Instead of the browser's own "Download is
 starting" and a call log, `trawl` says what the file is and how to get it,
 and exits `7` with nothing on stdout and any `--output` file untouched:
 
@@ -397,8 +399,11 @@ trawl: the URL is a download, not a page (application/pdf, 1.2 MB), so there is 
 ```
 
 The size is left out when the server does not declare it, and an error status
-is named (`HTTP 404, application/octet-stream`). Nothing is downloaded — not
-to a temporary directory, not to `--profile`. A `403` or a rejected HTTP
+is named (`HTTP 404, application/octet-stream`). For a `file://` URL no command
+is given: the file is already there to open. No download file is saved — not to
+a temporary directory, not to `--profile`. This does not cover the browser's
+HTTP cache: with `--profile`, a response the server marks cacheable can be kept
+there, body included, as for any page. A `403` or a rejected HTTP
 Basic login is still exit `22` or `6`, whatever the body's content type. The
 library rejects with a `DownloadError` (see
 [As a library](#as-a-library)), and an MCP tool call returns the same
@@ -758,15 +763,16 @@ username, two empty strings — rejects before any budget, network or browser
 work, and so does a non-`http(s)` URL with one; neither message contains the
 credential.
 
-A URL that is a file download rather than a page — a PDF or CSV, anything
-sent as an attachment, directly or after a redirect (see
+A URL that is a file download rather than a page — a CSV, anything sent as an
+attachment, a PDF in the headless shell, directly or after a redirect (see
 [Downloads](#downloads)) — makes `render()` reject with a `DownloadError`
 (exported; `err.name === "DownloadError"`, with the download's `url`, its
 `status`, `contentType` and `size` in bytes — the last two `null` when the
 server did not declare them) instead of the browser's own "Download is
 starting". The message names the content type, the size when declared, and a
-`curl` command for the file, so an agent can fetch it another way instead of
-retrying; nothing is downloaded, not with `profileDir` either. A `403`, or a
+`curl` command for an `http(s)` file, so an agent can fetch it another way
+instead of retrying; no download file is saved, not with `profileDir` either
+(though that profile's HTTP cache can keep a cacheable body). A `403`, or a
 `401` that rejected the supplied `httpAuth`, is still a `BlockedError` or an
 `AuthRejectedError`:
 

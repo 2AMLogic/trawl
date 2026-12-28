@@ -243,11 +243,12 @@ Past either limit, calls are refused before any request is made —
 robots.txt included — until a slot rolls free (exit code 5).
 --ignore-budget renders anyway; the attempt is still counted.
 
-Downloads: a URL that turns out to be a file — a PDF or CSV by its
-Content-Type, anything sent with Content-Disposition: attachment — cannot
-be rendered. trawl names the content type and the size when the server
-declares it, suggests curl for the file, and downloads nothing (exit
-code 7).
+Downloads: a URL for which the browser starts a download — a CSV by its
+Content-Type, anything sent with Content-Disposition: attachment, a PDF in
+the headless shell (a full Chrome opens it instead) — cannot be rendered.
+trawl names the content type and the size when the server declares it, says
+how to get the file, and saves no download file (exit code 7). The HTTP
+cache of a --profile can still keep a cacheable body.
 
 Exit codes: 0 success, 22 page returned 4xx/5xx (as curl --fail) or was
 blocked — a main-frame 403, or a served-with-200 challenge, is refused with

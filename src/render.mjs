@@ -219,7 +219,7 @@ export class BlockedError extends Error {
 // is a TTY — which names neither the file nor a way to get it, so an agent
 // may simply try again and spend the origin's page budget. The message here
 // is built from the response itself instead: the content type, the size when
-// the server declares one, and a curl command for the file. A distinct `name`
+// the server declares one, and how to get the file. A distinct `name`
 // (and the CLI's exit code 7) lets a calling agent fetch the file another
 // way rather than retry. `url` is the download's own URL, after any redirect.
 export class DownloadError extends Error {
@@ -298,10 +298,26 @@ function shellQuoted(text) {
 	return `"${String(text).replace(/[\\"`$]/g, "\\$&")}"`;
 }
 
+// What to do about it, by the URL's scheme. An http(s) file is fetched with
+// curl; `-g` turns off curl's own URL globbing, which reads `[]` and `{}`
+// even inside shell quotes. A file:// URL gets no command at all: the file is
+// already here, and `curl -O` run from its own directory would truncate it
+// while reading it. Any other scheme gets no command either.
+function howToFetch(target) {
+	if (target && /^file:/i.test(target)) {
+		return `The file is already on this machine, so open it where it is: ${target}`;
+	}
+	const direct = "Fetch the file directly instead";
+	if (!target) return `${direct}, for example with curl`;
+	if (!/^https?:/i.test(target)) return direct;
+	const flags = /[[\]{}]/.test(target) ? "-gLO" : "-LO";
+	return `${direct}, for example: \`curl ${flags} ${shellQuoted(target)}\``;
+}
+
 // The DownloadError message: one sentence naming what the file is — the
 // content type, the size when declared, `HTTP <status>` when it is an error
 // status, the disposition when the server sent the body as an attachment —
-// then the way out, a curl command for the download's own URL. The URL is
+// then the way out (howToFetch) for the download's own URL. The URL is
 // the response's, which Chromium has already normalised, or the requested
 // one, which is the caller's: either way no control character goes into a
 // command line.
@@ -314,13 +330,10 @@ function downloadMessage({ url, status, contentType, size, attachment, redirecte
 	].filter(Boolean);
 	const target =
 		typeof url === "string" ? url.replace(/[\x00-\x1f\x7f-\x9f]/g, "") : null;
-	const how = target
-		? `for example: \`curl -LO ${shellQuoted(target)}\``
-		: "for example with curl";
 	return (
 		`the URL ${redirected ? "redirects to a download" : "is a download"}, not a page` +
 		`${details.length > 0 ? ` (${details.join(", ")})` : ""}, so there is ` +
-		`nothing to render. Fetch the file directly instead, ${how}`
+		`nothing to render. ${howToFetch(target)}`
 	);
 }
 
@@ -440,8 +453,10 @@ const isTimeout = (err) =>
 // rejects with "Download is starting" on every browser it drives (it matches
 // that text itself, in its own agent-facing navigate()). The message comes
 // with a call log in terminal dim codes whenever stdout is a TTY, so it is
-// recognised and never shown: see DownloadError.
-const isDownloadStart = (err) => /Download is starting/.test(err?.message ?? "");
+// recognised and never shown: see DownloadError. Only the failure reason, the
+// whole first line, is matched: the call log below it quotes the caller's URL.
+const isDownloadStart = (err) =>
+	/^(?:page\.goto: )?Download is starting(?:\n|$)/.test(err?.message ?? "");
 
 // The context-level navigation guard shared by click and scroll steps: a
 // step that tries to load a different top-level document (a link, a form
@@ -1354,11 +1369,12 @@ export async function render(url, options = {}) {
 			return await navigate(page, waitUntil, checkOpts);
 		} catch (err) {
 			if (!isDownloadStart(err)) throw err;
-			// A redirect's own response says nothing about the file; when that
-			// is all that arrived, the download is described without details.
+			// A followed redirect's own response says nothing about the file;
+			// when that is all that arrived, the download is described without
+			// details. A 3xx the browser did not follow (a 300 with no
+			// `Location`) is the file's own response and is kept.
 			const last = mainFrameResponse;
-			const file =
-				last && (last.status() < 300 || last.status() >= 400) ? last : null;
+			const file = last && !last.request().redirectedTo() ? last : null;
 			const status = file?.status() ?? null;
 			const at = file?.url() ?? null;
 			if (httpAuth && status === 401 && stateOrigin(at) === origin) {

@@ -30,6 +30,7 @@ import {
 import { callTool } from "../src/mcp.mjs";
 import {
 	binLink,
+	browserExecutablePath,
 	browserOpts as opts,
 	listen,
 	runBin,
@@ -50,6 +51,9 @@ const MARKER = "trawl-download-fixture-body\n";
 const PDF = `%PDF-1.4\n${MARKER.repeat(64)}%%EOF\n`;
 const PDF_BYTES = Buffer.byteLength(PDF);
 const CSV = "a,b\n1,2\n";
+// An inline PDF is a download only in some browsers (a full Chrome opens it in
+// its viewer), so the portable download tests send it as an attachment.
+const ATTACH = { "content-disposition": "attachment" };
 const ATTACHED = "<!doctype html><title>Report</title><p>an HTML page sent as a file</p>";
 
 // The message of a download whose response said only what is listed.
@@ -84,10 +88,10 @@ function filesUnder(dir) {
 	return files;
 }
 const carrying = (marker) => (files) => files.filter(([, bytes]) => bytes.includes(marker));
-// Chromium's own HTTP cache, which a persistent profile keeps exactly as it
-// keeps every page it renders: a cached response body is not a saved
-// download, and the download itself was refused before a byte of it was
-// written as a file.
+// The guarantee covers download files only. Chromium's own HTTP cache, which a
+// persistent profile keeps as it does for every page it renders, may retain a
+// cacheable response body (documented in the README, --help and CHANGELOG), so
+// it is left out of the profile checks.
 const notCache = (files) => files.filter(([file]) => !/[/\\](Cache|Code Cache)[/\\]/.test(file));
 
 // --- the message, without a browser -----------------------------------------
@@ -237,7 +241,7 @@ test("the message carries no escape code, call log or line break, whatever the s
 		err.message,
 		"the URL is a download, not a page (Content-Disposition: attachment), so there " +
 			"is nothing to render. Fetch the file directly instead, for example: " +
-			'`curl -LO "https://x.test/doc[2m.pdf"`',
+			'`curl -gLO "https://x.test/doc[2m.pdf"`',
 	);
 	// `err.url` is what was given; only the command line is cleaned.
 	assert.equal(err.url, "https://x.test/doc\x1b[2m\n.pdf\r");
@@ -249,6 +253,18 @@ test("the message carries no escape code, call log or line break, whatever the s
 		awkward.message.endsWith('`curl -LO "https://x.test/a\\"b\\`c\\$d\\\\e.pdf"`'),
 		awkward.message,
 	);
+});
+
+test("the suggestion fits the URL: globbing off for brackets, no command off http(s)", () => {
+	const tail = (url) => new DownloadError({ url }).message.split("nothing to render. ")[1];
+	for (const url of ["https://x.test/e.csv?filter[year]=2026", "https://x.test/{a}.csv"]) {
+		assert.equal(tail(url), `Fetch the file directly instead, for example: \`curl -gLO "${url}"\``);
+	}
+	assert.equal(
+		tail("file:///tmp/a.pdf"),
+		"The file is already on this machine, so open it where it is: file:///tmp/a.pdf",
+	);
+	assert.equal(tail("data:application/zip;base64,UEs="), "Fetch the file directly instead");
 });
 
 test("with no URL to fetch, the suggestion stays generic", () => {
@@ -269,9 +285,10 @@ test("with no URL to fetch, the suggestion stays generic", () => {
 
 // --- render(): a real browser -----------------------------------------------
 
+const PDF_DETAILS = `application/pdf, ${PDF_BYTES} bytes, Content-Disposition: attachment`;
 const pdfRoutes = {
 	"/robots.txt": ROBOTS,
-	"/doc.pdf": send("application/pdf", PDF, { "content-length": String(PDF_BYTES) }),
+	"/doc.pdf": send("application/pdf", PDF, { "content-length": String(PDF_BYTES), ...ATTACH }),
 };
 
 test("render() rejects a PDF with DownloadError, naming the type and the size", opts, async () => {
@@ -282,7 +299,7 @@ test("render() rejects a PDF with DownloadError, naming the type and the size", 
 			(err) => {
 				assert.ok(err instanceof DownloadError, `expected DownloadError, got ${err}`);
 				assert.equal(err.name, "DownloadError");
-				assert.equal(err.message, message(`application/pdf, ${PDF_BYTES} bytes`, `${s.origin}/doc.pdf`));
+				assert.equal(err.message, message(PDF_DETAILS, `${s.origin}/doc.pdf`));
 				assert.equal(err.url, `${s.origin}/doc.pdf`);
 				assert.equal(err.status, 200);
 				assert.equal(err.contentType, "application/pdf");
@@ -359,7 +376,7 @@ test("a download reached through a redirect is reported at the download's URL", 
 			() => render(`${s.origin}/redirect`, { stateDir: tempDir("trawl-dl-"), minIntervalMs: 0 }),
 			(err) => {
 				assert.ok(err instanceof DownloadError, `expected DownloadError, got ${err}`);
-				assert.equal(err.message, message(`application/pdf, ${PDF_BYTES} bytes`, `${s.origin}/doc.pdf`, true));
+				assert.equal(err.message, message(PDF_DETAILS, `${s.origin}/doc.pdf`, true));
 				assert.equal(err.url, `${s.origin}/doc.pdf`);
 				return true;
 			},
@@ -372,7 +389,7 @@ test("a download reached through a redirect is reported at the download's URL", 
 test("the message is the same with ignoreCooldown, past a cooldown that would refuse it", opts, async () => {
 	const s = await serve(pdfRoutes);
 	try {
-		const expected = message(`application/pdf, ${PDF_BYTES} bytes`, `${s.origin}/doc.pdf`);
+		const expected = message(PDF_DETAILS, `${s.origin}/doc.pdf`);
 		const plain = await render(`${s.origin}/doc.pdf`, { stateDir: tempDir("trawl-dl-"), minIntervalMs: 0 }).catch(
 			(err) => err,
 		);
@@ -455,11 +472,16 @@ async function authServer() {
 				"www-authenticate": 'Basic realm="trawl test"',
 				"content-type": "application/pdf",
 				"content-length": String(PDF_BYTES),
+				...ATTACH,
 			});
 			res.end(PDF);
 			return;
 		}
-		res.writeHead(200, { "content-type": "application/pdf", "content-length": String(PDF_BYTES) });
+		res.writeHead(200, {
+			"content-type": "application/pdf",
+			"content-length": String(PDF_BYTES),
+			...ATTACH,
+		});
 		res.end(PDF);
 	});
 	const { origin, close } = await listen(server);
@@ -497,7 +519,7 @@ test("a rejected Basic login answered as a download is AuthRejectedError, not a 
 			() => render(`${s.origin}/doc.pdf`, { stateDir: tempDir("trawl-dl-"), minIntervalMs: 0 }),
 			(err) => {
 				assert.ok(err instanceof DownloadError, `expected DownloadError, got ${err}`);
-				assert.equal(err.message, message(`HTTP 401, application/pdf, ${PDF_BYTES} bytes`, `${s.origin}/doc.pdf`));
+				assert.equal(err.message, message(`HTTP 401, ${PDF_DETAILS}`, `${s.origin}/doc.pdf`));
 				return true;
 			},
 		);
@@ -591,20 +613,78 @@ for (const mode of ["ephemeral", "profile"]) {
 	});
 }
 
-// A file:// URL is never a page either: reported the same way, with the type
-// Chromium read from the file and no size.
-test("a file:// PDF is a download too", opts, async () => {
-	const file = path.join(tempDir("trawl-dl-file-"), "doc.pdf");
-	writeFileSync(file, PDF);
+// A file:// download is already on this machine: no command is suggested, as
+// `curl -O` run beside the file would truncate it.
+test("a file:// download is opened where it is, with no command suggested", opts, async () => {
+	const file = path.join(tempDir("trawl-dl-file-"), "bundle.zip");
+	writeFileSync(file, "PK\x03\x04");
+	const url = pathToFileURL(file).href;
 	await assert.rejects(
-		() => render(pathToFileURL(file).href, { stateDir: tempDir("trawl-dl-") }),
+		() => render(url, { stateDir: tempDir("trawl-dl-") }),
 		(err) => {
 			assert.ok(err instanceof DownloadError, `expected DownloadError, got ${err}`);
-			assert.equal(err.contentType, "application/pdf");
 			assert.equal(err.size, null);
-			assert.ok(err.message.endsWith(`\`curl -LO "${pathToFileURL(file).href}"\``), err.message);
+			assert.ok(err.message.endsWith(`open it where it is: ${url}`), err.message);
+			assert.doesNotMatch(err.message, /curl/);
 			return true;
 		},
+	);
+});
+
+// The headless shell (the default install) has no PDF viewer, so an inline PDF
+// starts a download; a full Chrome/Chromium opens it, and that navigation
+// succeeds.
+test("an inline PDF is a download in the headless shell and a page in a full Chrome", opts, async () => {
+	const s = await serve({
+		"/robots.txt": ROBOTS,
+		"/inline.pdf": send("application/pdf", PDF),
+	});
+	const run = () =>
+		render(`${s.origin}/inline.pdf`, { stateDir: tempDir("trawl-dl-"), minIntervalMs: 0, settle: 0 });
+	try {
+		if (/headless[-_]shell/.test(browserExecutablePath)) {
+			await assert.rejects(run, DownloadError);
+		} else {
+			assert.equal((await run()).status, 200);
+		}
+	} finally {
+		await s.close();
+	}
+});
+
+test("a 3xx the browser does not follow keeps its own type, size and URL", opts, async () => {
+	const s = await serve({
+		"/robots.txt": ROBOTS,
+		"/start": (_req, res) => {
+			res.writeHead(302, { location: "/choices.csv" });
+			res.end();
+		},
+		"/choices.csv": (_req, res) => {
+			res.writeHead(300, { "content-type": "text/csv", "content-length": String(CSV.length), ...ATTACH });
+			res.end(CSV);
+		},
+	});
+	try {
+		await assert.rejects(
+			() => render(`${s.origin}/start`, { stateDir: tempDir("trawl-dl-"), minIntervalMs: 0 }),
+			(err) => {
+				assert.ok(err instanceof DownloadError, `expected DownloadError, got ${err}`);
+				assert.equal(err.url, `${s.origin}/choices.csv`);
+				assert.equal(err.status, 300);
+				assert.equal(err.contentType, "text/csv");
+				assert.equal(err.size, CSV.length);
+				return true;
+			},
+		);
+	} finally {
+		await s.close();
+	}
+});
+
+test("caller text in the call log is not mistaken for a download", opts, async () => {
+	await assert.rejects(
+		() => render("Download is starting", { stateDir: tempDir("trawl-dl-") }),
+		(err) => !(err instanceof DownloadError) && /invalid URL/i.test(err.message),
 	);
 });
 
@@ -617,7 +697,7 @@ test("the CLI exits 7 with the message on stderr, nothing on stdout, and -o unto
 	const out = path.join(tempDir("trawl-dl-out-"), "out.txt");
 	writeFileSync(out, "PRE-EXISTING");
 	try {
-		const expected = `trawl: ${message(`application/pdf, ${PDF_BYTES} bytes`, `${s.origin}/doc.pdf`)}\n`;
+		const expected = `trawl: ${message(PDF_DETAILS, `${s.origin}/doc.pdf`)}\n`;
 		const first = await runBin(link, [`${s.origin}/doc.pdf`, "--min-interval", "0", "-o", out, "-S"], { TRAWL_STATE_DIR });
 		assert.equal(first.code, 7, first.stderr);
 		assert.equal(first.stdout, "", "a download reached stdout");
@@ -647,7 +727,7 @@ test("--help lists exit code 7 and the download paragraph", async () => {
 		const { stdout, code } = await runBin(link, ["--help"]);
 		assert.equal(code, 0);
 		assert.match(stdout, /7 the URL is a download rather than a/);
-		assert.match(stdout, /Downloads: a URL that turns out to be a file/);
+		assert.match(stdout, /Downloads: a URL for which the browser starts a download/);
 	} finally {
 		cleanup();
 	}
@@ -675,7 +755,7 @@ test("a download becomes a tool error with the same message, on both tools", asy
 test("MCP: a real download reaches the agent as the same tool error", opts, async () => {
 	const s = await serve(pdfRoutes);
 	try {
-		const expected = `trawl: ${message(`application/pdf, ${PDF_BYTES} bytes`, `${s.origin}/doc.pdf`)}`;
+		const expected = `trawl: ${message(PDF_DETAILS, `${s.origin}/doc.pdf`)}`;
 		for (const name of ["fetch_page", "fetch_links"]) {
 			const result = await callTool(name, { url: `${s.origin}/doc.pdf` }, { env: {} });
 			assert.equal(result.isError, true, name);
