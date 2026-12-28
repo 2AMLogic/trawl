@@ -159,6 +159,14 @@ test("treats --no-readability as a boolean flag", () => {
 	assert.deepEqual(args._, ["u"]);
 });
 
+test("treats --include-frames as a boolean flag", () => {
+	// It takes no value: the URL after it is still the URL, not its operand.
+	const args = parseArgs(["--include-frames", "u", "-f", "markdown"]);
+	assert.equal(args["--include-frames"], true);
+	assert.equal(args["--format"], "markdown");
+	assert.deepEqual(args._, ["u"]);
+});
+
 test("takes a directory for --profile", () => {
 	const args = parseArgs(["u", "--profile", "/tmp/my-profile"]);
 	assert.equal(args["--profile"], "/tmp/my-profile");
