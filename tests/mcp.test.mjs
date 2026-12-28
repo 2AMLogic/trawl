@@ -1134,6 +1134,229 @@ test("an existing stub's unparsable URL adds neither a notice nor an error", asy
 	}
 });
 
+// --- iframes (#255) ----------------------------------------------------------
+//
+// `render()` reports the iframes the page shows whose text it left out, for
+// the page-content formats. `fetch_page` carries the list in `_meta` and the
+// advisory in the notice item, and `include_frames` opts their text in;
+// `fetch_links` has no frame surface at all.
+
+const FRAMES = ["http://127.0.0.1:1/frame", "http://127.0.0.1:2/other-frame"];
+
+test("fetch_page advertises a boolean include_frames; fetch_links does not", () => {
+	const [page, links] = TOOLS;
+	assert.equal(page.inputSchema.properties.include_frames.type, "boolean");
+	assert.equal(links.inputSchema.properties.include_frames, undefined);
+});
+
+test("include_frames maps onto includeFrames for fetch_page, set only when supplied", () => {
+	const bare = renderOptionsFor("fetch_page", { url: "u" }).options;
+	assert.ok(!("includeFrames" in bare));
+	for (const [given, mapped] of [
+		[true, true],
+		[false, false],
+		[null, undefined],
+	]) {
+		const { options } = renderOptionsFor("fetch_page", { url: "u", include_frames: given });
+		if (mapped === undefined) assert.ok(!("includeFrames" in options));
+		else assert.equal(options.includeFrames, mapped);
+	}
+});
+
+test("fetch_links ignores include_frames, even an invalid one", () => {
+	const { options } = renderOptionsFor("fetch_links", { url: "u", include_frames: "yes" });
+	assert.ok(!("includeFrames" in options));
+});
+
+test("a non-boolean include_frames is a tool error that never reaches render", async () => {
+	const render = stubRender();
+	const result = await callTool("fetch_page", { url: "u", include_frames: "true" }, { render, env: {} });
+	assert.equal(result.isError, true);
+	assert.match(text(result), /"include_frames" must be a boolean/);
+	assert.equal(render.calls.length, 0);
+});
+
+test("callTool hands include_frames to render() as includeFrames", async () => {
+	const render = stubRender();
+	await callTool("fetch_page", { url: "u", include_frames: true }, { render, env: {} });
+	assert.equal(render.calls[0].options.includeFrames, true);
+});
+
+test("omitted frames ride in _meta and as one notice after the page text, which keeps no frame text", async () => {
+	const result = await callTool(
+		"fetch_page",
+		{ url: "https://example.com/" },
+		{ render: stubResult({ framesOmitted: FRAMES }), env: {} },
+	);
+	assert.equal(result.isError, undefined);
+	// The page text is still first and still exactly the page's own.
+	assert.equal(text(result), "page text");
+	assert.deepEqual(result._meta.framesOmitted, FRAMES);
+	assert.equal(result.content.length, 2);
+	assert.equal(
+		notice(result),
+		"[trawl: 2 iframes with text were not read (http://127.0.0.1:1/frame, " +
+			"http://127.0.0.1:2/other-frame). Pass `include_frames: true` to include their text.]",
+	);
+	// One frame reads in the singular.
+	const one = await callTool(
+		"fetch_page",
+		{ url: "https://example.com/" },
+		{ render: stubResult({ framesOmitted: FRAMES.slice(0, 1) }), env: {} },
+	);
+	assert.equal(
+		notice(one),
+		"[trawl: 1 iframe with text was not read (http://127.0.0.1:1/frame). Pass " +
+			"`include_frames: true` to include their text.]",
+	);
+});
+
+test("the frame advice follows the call: html names the text formats, an opted-in read has none to give", async () => {
+	const cases = [
+		// HTML keeps its serialization, flag or not: the text needs a format.
+		["html", {}, "Pass `include_frames: true` with `format` \"text\" or \"markdown\" to include their text."],
+		["html", { include_frames: true }, "Pass `include_frames: true` with `format` \"text\" or \"markdown\" to include their text."],
+		// Opted in for a format that carries text, a frame left out is one the
+		// render could not read: said so, with no advice to repeat.
+		["text", { include_frames: true }, null],
+		["markdown", { include_frames: true }, null],
+	];
+	for (const [format, args, advice] of cases) {
+		const result = await callTool(
+			"fetch_page",
+			{ url: "https://example.com/", format, ...args },
+			{ render: stubResult({ framesOmitted: FRAMES }), env: {} },
+		);
+		assert.equal(result.isError, undefined, format);
+		assert.deepEqual(result._meta.framesOmitted, FRAMES, format);
+		const line = notice(result);
+		assert.ok(line.includes(`2 iframes with text`), `${format}: ${line}`);
+		if (advice) assert.ok(line.includes(advice), `${format}: ${line}`);
+		else assert.equal(line, "[trawl: 2 iframes with text could not be read (http://127.0.0.1:1/frame, http://127.0.0.1:2/other-frame).]");
+	}
+});
+
+test("no frames left out means no notice and no extra item; an empty list is still in _meta", async () => {
+	const empty = await callTool(
+		"fetch_page",
+		{ url: "https://example.com/" },
+		{ render: stubResult({ framesOmitted: [] }), env: {} },
+	);
+	assert.deepEqual(empty.content, [{ type: "text", text: "page text" }]);
+	assert.deepEqual(empty._meta.framesOmitted, []);
+	// A render that reports nothing at all — a stub, or a links/title result —
+	// adds no key, so yesterday's _meta is unchanged.
+	const bare = await callTool("fetch_page", { url: "u" }, { render: stubResult(), env: {} });
+	assert.ok(!("framesOmitted" in bare._meta));
+	assert.deepEqual(bare.content, [{ type: "text", text: "page text" }]);
+});
+
+test("the frame line joins the other load notices: one item, one line each, each trawl's own", async () => {
+	const result = await callTool(
+		"fetch_page",
+		{ url: "https://example.com/start" },
+		{
+			render: stubResult({
+				status: 404,
+				url: "https://example.com/final",
+				framesOmitted: FRAMES.slice(0, 1),
+			}),
+			env: {},
+		},
+	);
+	const lines = notice(result).split("\n");
+	assert.equal(lines.length, 3);
+	assert.match(lines[0], /HTTP 404/);
+	assert.ok(lines[1].includes("https://example.com/final"));
+	assert.match(lines[2], /1 iframe with text was not read/);
+	assert.ok(lines.every((line) => line.startsWith("[trawl: ") && line.endsWith("]")));
+	assert.deepEqual(result._meta.framesOmitted, FRAMES.slice(0, 1));
+});
+
+test("a result carrying the frame notice passes strict CallToolResult validation", async () => {
+	for (const args of [{}, { include_frames: true }, { format: "html" }]) {
+		const result = await callTool(
+			"fetch_page",
+			{ url: "https://example.com/", ...args },
+			{ render: stubResult({ framesOmitted: FRAMES }), env: {} },
+		);
+		assert.equal(result.isError, undefined);
+		assert.doesNotThrow(() => CallToolResultSchema.strict().parse(result), JSON.stringify(args));
+	}
+});
+
+test("the frame notice is not charged to the character budget, nor cut by it", async () => {
+	const result = await callTool(
+		"fetch_page",
+		{ url: "https://example.com/" },
+		{ render: stubResult({ body: "z".repeat(500), framesOmitted: FRAMES }), env: budget(10) },
+	);
+	assert.match(text(result), /truncated to \d+ of 500 characters/);
+	const whole = loadNotices({
+		requested: "https://example.com/",
+		status: 200,
+		url: "https://example.com/",
+		waitUntilFallback: null,
+		framesOmitted: FRAMES,
+		format: "text",
+	}).join("\n");
+	assert.equal(notice(result), whole);
+	assert.ok(whole.length > 10);
+});
+
+const FRAME_PARENT = (other) => `<!doctype html><title>Outer</title>
+<h1>Outer heading</h1><iframe src="/frame" width="300" height="100"></iframe>
+<p>Between</p><iframe src="${other}/other-frame" width="300" height="100"></iframe><p>After</p>`;
+
+test("fetch_page exposes only the inline frame identifier in its notice and metadata", opts, async () => {
+	const site = await serve({
+		"/": '<p>Parent</p><iframe src="data:text/plain,InsideFrameOnly"></iframe>',
+	});
+	try {
+		const result = await callTool("fetch_page", { url: site.origin });
+		assert.equal(text(result), "Parent");
+		assert.deepEqual(result._meta.framesOmitted, ["data: (iframe 1)"]);
+		assert.ok(notice(result).includes("data: (iframe 1)"));
+		assert.doesNotMatch(JSON.stringify(result), /InsideFrameOnly/);
+		assert.doesNotThrow(() => CallToolResultSchema.strict().parse(result));
+	} finally {
+		await site.close();
+	}
+});
+
+test("against a real page, fetch_page reports the frames it left out, and include_frames reads them in", opts, async () => {
+	const other = await serve({ "/other-frame": "<p>Other origin frame text.</p>" });
+	const site = await serve({
+		"/frame": "<h2>Frame heading</h2><p>Frame one text.</p>",
+		"/": FRAME_PARENT(other.origin),
+	});
+	try {
+		const plain = await callTool("fetch_page", { url: `${site.origin}/` });
+		assert.equal(plain.isError, undefined);
+		assert.match(text(plain), /Outer heading/);
+		assert.doesNotMatch(text(plain), /Frame one text|Other origin frame text/);
+		assert.deepEqual(plain._meta.framesOmitted, [`${site.origin}/frame`, `${other.origin}/other-frame`]);
+		assert.match(notice(plain), /2 iframes with text were not read/);
+		assert.ok(notice(plain).includes(`${other.origin}/other-frame`));
+		assert.doesNotThrow(() => CallToolResultSchema.strict().parse(plain));
+
+		const read = await callTool("fetch_page", { url: `${site.origin}/`, include_frames: true });
+		assert.equal(read.isError, undefined);
+		assert.equal(read.content.length, 1);
+		assert.deepEqual(read._meta.framesOmitted, []);
+		assert.match(text(read), new RegExp(`--- frame: ${site.origin}/frame ---\\nFrame heading`));
+		assert.match(text(read), new RegExp(`--- frame: ${other.origin}/other-frame ---\\nOther origin frame text\\.`));
+
+		// fetch_links never looks at frames.
+		const links = await callTool("fetch_links", { url: `${site.origin}/` });
+		assert.equal(links.content.length, 1);
+		assert.ok(!("framesOmitted" in links._meta));
+	} finally {
+		await site.close();
+		await other.close();
+	}
+});
+
 // --- error translation ------------------------------------------------------
 
 test("a render failure becomes a tool error, not a throw", async () => {
@@ -1399,11 +1622,14 @@ test("against a real page, a 404 and a redirect each add their notice and a plai
 		const plain = await callTool("fetch_page", { url: `${site.origin}/final` });
 		assert.equal(plain.isError, undefined);
 		assert.equal(plain.content.length, 1);
+		// A real render of a page-content format reports the frame list too,
+		// empty for a page without iframes (#255).
 		assert.deepEqual(plain._meta, {
 			scrollsPerformed: 0,
 			status: 200,
 			finalUrl: `${site.origin}/final`,
 			waitUntilFallback: null,
+			framesOmitted: [],
 		});
 	} finally {
 		await site.close();
