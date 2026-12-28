@@ -220,6 +220,38 @@ const TABLE_PAGE = `<!doctype html>
 <table><tr><td>plain</td><td>cells</td></tr><tr><td>1</td><td>2</td></tr></table>
 <table><tr><th>A</th><th>B</th></tr><tr><td rowspan="2">a</td><td>b1</td></tr><tr><td>b2</td></tr></table>`;
 
+// Code blocks as highlighters write them, inside an article (#268). Readability
+// on its own drops the `hljs-comment` span, whose class reads as page chrome,
+// and turns the `<br><br>` into a paragraph.
+const CODE_ARTICLE = `<!doctype html>
+<title>Code listings</title>
+<nav><a href="https://example.com/nav">Site navigation</a></nav>
+<article>
+  <h1>Listings</h1>
+  <p>${PROSE.repeat(3)}</p>
+  <pre id="plain">$ make *all*
+
+  # two  spaces</pre>
+  <div class="highlight highlight-source-shell"><pre id="wrapped"><span class="hljs-comment"># keep me</span><br><br><span>run_it</span></pre></div>
+  <pre><code class="language-py">def f():
+    pass</code></pre>
+  <ul><li>In a list:<pre><div><span>if x:</span></div><div><span>    </span><span>y()</span></div></pre></li></ul>
+  <pre id="blank">
+
+after a blank line</pre>
+  <p>${PROSE.repeat(3)}</p>
+</article>
+<footer>Footer chrome</footer>`;
+
+const CODE_BLOCKS = [
+	"```\n$ make *all*\n\n  # two  spaces\n```",
+	"```shell\n# keep me\n\nrun_it\n```",
+	"```py\ndef f():\n    pass\n```",
+	"    ```\n    if x:\n        y()\n    ```",
+	// The parser drops the newline after <pre>; the blank line after it stays.
+	"```\n\nafter a blank line\n```",
+];
+
 const fixtureUrl = (html, name) => sharedFixtureUrl(html, name, "trawl-test-");
 
 function harPath(name = "out.har") {
@@ -3117,7 +3149,10 @@ test("inline frame identifiers keep data URL payloads out of CLI diagnostics and
 		for (const format of ["text", "markdown"]) {
 			const read = await render(site.origin, { format, includeFrames: true });
 			assert.deepEqual(read.framesOmitted, []);
-			assert.match(read.body, /--- frame: data: \(iframe 1\) ---\nInsideFrameOnly/);
+			// A browser shows a text/plain document as a <pre>, so Markdown
+			// fences it (#268).
+			const first = format === "markdown" ? "```\nInsideFrameOnly\n```" : "InsideFrameOnly";
+			assert.ok(read.body.includes(`--- frame: data: (iframe 1) ---\n${first}`), read.body);
 			assert.match(read.body, /--- frame: data: \(iframe 2\) ---\nSecond/);
 		}
 	} finally {
@@ -3362,3 +3397,43 @@ test("framesOmittedNotice: one advisory for the CLI and MCP to share, and none w
 		"1 iframe with text could not be read (http://127.0.0.1:1/frame).",
 	);
 });
+
+for (const readability of [true, false]) {
+	const path_ = readability ? "with Readability" : "without Readability";
+
+	test(`fences every <pre> in Markdown ${path_}`, opts, async () => {
+		const { body } = await render(fixtureUrl(CODE_ARTICLE, "code.html"), {
+			format: "markdown",
+			readability,
+		});
+
+		for (const block of CODE_BLOCKS) assert.ok(body.includes(block), `${block}\n---\n${body}`);
+		// Readability ran, or did not.
+		assert.equal(/Site navigation/.test(body), !readability);
+	});
+
+	test(`fences a <pre> that is the --selector match ${path_}`, opts, async () => {
+		const url = fixtureUrl(CODE_ARTICLE, "code.html");
+		const markdown = { format: "markdown", readability };
+
+		// The language stays, though the wrapper that names it is left behind.
+		const { body } = await render(url, { ...markdown, selector: "#wrapped" });
+		assert.ok(body.endsWith(CODE_BLOCKS[1]), body);
+		assert.doesNotMatch(body, /make/);
+		const blank = await render(url, { ...markdown, selector: "#blank" });
+		assert.ok(blank.body.endsWith(CODE_BLOCKS[4]), blank.body);
+	});
+
+	test(`fences a <pre> in a shadow root ${path_}`, opts, async () => {
+		const page = `<!doctype html><title>Shadow code</title>
+			<article><h1>Shadow</h1><p>${PROSE.repeat(4)}</p><div id="host"></div><p>${PROSE.repeat(4)}</p></article>
+			<script>document.getElementById("host").attachShadow({ mode: "open" }).innerHTML =
+				'<div class="language-js"><pre><span class="hljs-comment">// *note*</span><br>go()</pre></div>';</script>`;
+		const url = fixtureUrl(page, "shadow-code.html");
+
+		for (const selector of [undefined, "pre"]) {
+			const { body } = await render(url, { format: "markdown", readability, selector });
+			assert.ok(body.includes("```js\n// *note*\ngo()\n```"), body);
+		}
+	});
+}
