@@ -90,13 +90,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a block element in a cell is joined onto the cell's one line and a pipe is
   escaped as `\|`, inside inline code and links too, so neither breaks the
   row. A `colspan` or `rowspan` cell sits in its first row and column and
-  leaves the cells it span empty; a `<caption>` becomes the paragraph before
-  the table; a table nested in a cell is written as a one-line table inside
-  it; a single-cell table is unwrapped, its content kept as it is.
-  Readability still drops the tables it takes for layout, as before. With
-  `--no-readability`, a `--selector` naming a `table`, `tbody` or `tr`
-  converts what it matched as a table, rows selected together staying one
-  table, where the cell text used to run together (`A B 1 2` became `AB12`).
+  leaves the cells it spans empty. A rowspan stops at the end of its row group,
+  and `rowspan="0"` covers the rest of that group. A `<caption>` becomes a
+  paragraph even for a table with no rows or a single cell. A nested table
+  fits on one line inside its cell, and a single-cell table is unwrapped.
+  Readability still drops tables it takes for layout. With `--no-readability`,
+  a `--selector` naming a `table`, `tbody` or `tr` keeps rows and sections
+  grouped by their original table, each with its own header. The same Markdown
+  conversion applies to frames read with `--include-frames`.
   Fenced code blocks keep their language tag on the Readability path
   (` ```js `), which Readability stripped with the rest of the class
   attributes. Markdown for a page without a table is unchanged.

@@ -275,15 +275,18 @@ a table without one gets an empty header row, which Markdown requires. A
 `<br>` or a block element (`<p>`, a list) inside a cell is joined onto the
 cell's one line, and a pipe is escaped as `\|`, including inside inline code
 and links, so neither breaks the row. `colspan` and `rowspan` cells sit in
-their first row and column and leave the cells they span empty, since
-Markdown has no merged cells. A `<caption>` becomes the paragraph before the
-table; a table nested in a cell is written as a one-line table inside it; a
-table with a single cell is page layout rather than data, so its content is
-kept as it is. Readability still decides which tables are content and drops
-the ones it takes for layout, as before. With `--no-readability`, a
-`--selector` naming a `table`, `tbody` or `tr` converts what it matched as a
-table — rows selected together stay one table — where the cell text used to
-run together.
+their first row and column and leave the cells they span empty. A rowspan
+stops at the end of its row group (`<thead>`, `<tbody>` or `<tfoot>`).
+`rowspan="0"` covers all remaining rows in that group.
+
+A `<caption>` becomes a paragraph before the table, even when the table has
+no rows or a single cell. A single cell keeps its original structure without
+the table wrapper. A table nested in a cell is written on one line inside
+that cell. Readability still drops tables it takes for layout.
+
+With `--no-readability`, a `--selector` naming a `table`, `tbody` or `tr`
+converts the matches as tables. Rows and sections from each table stay
+together, with separate headers for separate tables.
 
 ### Iframes
 

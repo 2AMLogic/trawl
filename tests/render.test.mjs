@@ -640,6 +640,34 @@ test("converts a table named by --selector without Readability", opts, async () 
 	);
 });
 
+test("selected rows and sections keep each table's headers and row groups", opts, async () => {
+	const url = fixtureUrl(`<!doctype html>
+		<table id="staff">
+			<thead><tr><td>Team</td><td>Person</td></tr></thead>
+			<tbody><tr><td rowspan="0">Blue</td><td>Al</td></tr><tr><td>Bo</td></tr></tbody>
+			<tbody><tr><td>Red</td><td>Cy</td></tr></tbody>
+		</table>
+		<table id="prices">
+			<thead><tr><th>Plan</th><th>Price</th></tr></thead>
+			<tbody><tr><td>Starter</td><td>$12</td></tr></tbody>
+		</table>`, "staff-and-prices.html");
+	const expected = [
+		"| Team | Person |",
+		"| --- | --- |",
+		"| Blue | Al |",
+		"|  | Bo |",
+		"| Red | Cy |",
+		"",
+		"| Plan | Price |",
+		"| --- | --- |",
+		"| Starter | $12 |",
+	].join("\n");
+	for (const selector of ["#staff tr, #prices tr", "thead, tbody"]) {
+		const { body } = await render(url, { format: "markdown", readability: false, selector });
+		assert.equal(body, expected, selector);
+	}
+});
+
 test("unwraps a one-cell table and keeps a headerless table valid", opts, async () => {
 	const { body } = await render(fixtureUrl(TABLE_PAGE, "tables.html"), {
 		format: "markdown",
@@ -2163,7 +2191,12 @@ test("cookies: the Cookie header is not forwarded on a cross-origin robots.txt r
 const FRAME_DOC = `<!doctype html>
 <title>Frame title</title>
 <nav>Frame nav chrome</nav>
-<article><h2>Frame heading</h2><p>${PROSE}</p><p>Frame one text.</p></article>`;
+<article><h2>Frame heading</h2><p>${PROSE}</p><p>Frame one text.</p>
+  <table><tr><th>Team</th><th>Person</th></tr>
+    <tr><td rowspan="0">Blue</td><td>Al</td></tr><tr><td>Bo</td></tr>
+  </table>
+  <pre><code class="language-js">const team = "Blue";</code></pre>
+</article>`;
 
 const OTHER_FRAME_DOC =
 	"<!doctype html><title>Other</title><p>Other origin frame text.</p>";
@@ -2306,6 +2339,9 @@ test("includeFrames: markdown appends frame sections on the Readability path and
 			// line, and carry the frame's own heading, as Markdown.
 			assert.match(body.slice(first), /^--- frame: [^\n]+ ---\n/, `${what}: ${body}`);
 			assert.match(body.slice(first), /#+ Frame heading\n/, `${what}: ${body}`);
+			const frame = body.slice(first, second);
+			assert.ok(frame.includes("| Team | Person |\n| --- | --- |\n| Blue | Al |\n|  | Bo |"), frame);
+			assert.ok(frame.includes('```js\nconst team = "Blue";\n```'), frame);
 			// The default path went through Readability, which dropped the
 			// frame's nav chrome; --no-readability converts the frame as-is.
 			if (readability) assert.doesNotMatch(body, /Frame nav chrome/, what);

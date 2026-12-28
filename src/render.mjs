@@ -738,22 +738,42 @@ async function readDocument(page, { selector, frameNumber, format, readability }
 
 // Table rows and sections are parsed only inside a <table>: handed to the
 // Markdown converter on their own, their tags are dropped and the cell text
-// runs together. A match from inside a table is wrapped in one.
+// runs together. Rebuild each selected table at its first match, keeping
+// the original row groups for header detection and rowspan boundaries.
 async function scopedHtml(page, scope) {
 	return await page.locator(scope).evaluateAll((elements) => {
-		const part = (el) =>
-			["tbody", "thead", "tfoot", "tr"].includes(el.localName);
-		// Rows of one table selected together (`tbody tr`) stay one table.
-		if (elements.length && elements.every(part)) {
-			return `<table>${elements.map((el) => el.outerHTML).join("")}</table>`;
+		const parts = [];
+		const tables = new Map();
+		const sections = new Map();
+		const sectionTags = new Set(["tbody", "thead", "tfoot"]);
+		// Build in a detached document so cloning selected markup has no
+		// effect on the live page.
+		const detached = document.implementation.createHTMLDocument();
+		for (const el of elements) {
+			if (el.localName !== "tr" && !sectionTags.has(el.localName)) {
+				parts.push(el.localName === "table" ? el.outerHTML : el.innerHTML);
+				continue;
+			}
+			const owner = el.closest("table") ?? el;
+			if (!tables.has(owner)) {
+				const table = detached.createElement("table");
+				tables.set(owner, table);
+				parts.push(table);
+			}
+			const table = tables.get(owner);
+			const section = el.parentElement;
+			if (el.localName === "tr" && sectionTags.has(section?.localName)) {
+				if (!sections.has(section)) {
+					const group = detached.createElement(section.localName);
+					sections.set(section, group);
+					table.append(group);
+				}
+				sections.get(section).append(detached.importNode(el, true));
+			} else {
+				table.append(detached.importNode(el, true));
+			}
 		}
-		return elements
-			.map((el) => {
-				if (el.localName === "table") return el.outerHTML;
-				if (part(el)) return `<table>${el.outerHTML}</table>`;
-				return el.innerHTML;
-			})
-			.join("\n");
+		return parts.map((part) => part.outerHTML ?? part).join("\n");
 	});
 }
 

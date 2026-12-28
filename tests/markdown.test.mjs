@@ -71,6 +71,23 @@ test("a rowspan cell sits in its first row; the rows it spans are empty there", 
 	);
 });
 
+test("a rowspan of zero reaches the end of its own row group", () => {
+	assert.equal(
+		md(`<table><thead><tr><th>Team</th><th>Person</th></tr></thead>
+			<tbody><tr><td rowspan="0">Blue</td><td>Al</td></tr><tr><td>Bo</td></tr><tr><td>Cy</td></tr></tbody>
+			<tbody><tr><td>Red</td><td>Dee</td></tr></tbody></table>`),
+		"| Team | Person |\n| --- | --- |\n| Blue | Al |\n|  | Bo |\n|  | Cy |\n| Red | Dee |",
+	);
+});
+
+test("a positive rowspan stops at the next row group", () => {
+	assert.equal(
+		md(`<table><tbody><tr><td rowspan="99">Blue</td><td>Al</td></tr><tr><td>Bo</td></tr></tbody>
+			<tbody><tr><td>Red</td><td>Cy</td></tr></tbody><tfoot><tr><td>Total</td><td>3</td></tr></tfoot></table>`),
+		"|  |  |\n| --- | --- |\n| Blue | Al |\n|  | Bo |\n| Red | Cy |\n| Total | 3 |",
+	);
+});
+
 test("a nested table is written as a one-line table inside its cell", () => {
 	const body = md(
 		`<table><tr><th>A</th></tr><tr><td><table><tr><th>x</th><th>y</th></tr><tr><td>1</td><td>2</td></tr></table></td></tr></table>`,
@@ -78,6 +95,23 @@ test("a nested table is written as a one-line table inside its cell", () => {
 	assert.equal(body, "| A |\n| --- |\n| \\| x \\| y \\| \\| --- \\| --- \\| \\| 1 \\| 2 \\| |");
 	// Every nested cell's text is still there, on the outer row's line.
 	assert.match(body, /^\| .*x.*y.*1.*2.* \|$/m);
+});
+
+test("nested cells are converted once, even inside an unwrapped table", () => {
+	const converter = markdownConverter();
+	let conversions = 0;
+	converter.addRule("count", {
+		filter: "em",
+		replacement: (content) => {
+			conversions++;
+			return `_${content}_`;
+		},
+	});
+	const body = converter.turndown(`<table><tr><td>
+		<table><tr><th>Name</th></tr><tr><td><em>Al</em></td></tr></table>
+	</td></tr></table>`);
+	assert.equal(body, "| Name |\n| --- |\n| _Al_ |");
+	assert.equal(conversions, 1);
 });
 
 test("a layout table becomes a pipe table, losing no text", () => {
@@ -104,6 +138,14 @@ test("a caption becomes the paragraph before the table", () => {
 		md(`<table><caption> </caption><tr><th>A</th></tr><tr><td>1</td></tr></table>`),
 		"| A |\n| --- |\n| 1 |",
 	);
+});
+
+test("a caption survives a single-cell unwrap and a table with no rows", () => {
+	assert.equal(
+		md(`<table><caption>Monthly <em>total</em></caption><tr><td>$12</td></tr></table>`),
+		"Monthly _total_\n\n$12",
+	);
+	assert.equal(md(`<table><caption>Monthly total</caption></table>`), "Monthly total");
 });
 
 test("a table keeps its place among the page's other blocks", () => {
