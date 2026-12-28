@@ -1305,6 +1305,39 @@ test("fetch_page honours format and selector against a real page", opts, async (
 	assert.equal(text(scoped).trim(), "beta");
 });
 
+// Content inside an open shadow root is part of the page (#253), and
+// fetch_page reads it through the same extraction the CLI does.
+test("fetch_page returns content inside open shadow roots", opts, async () => {
+	const url = fixtureUrl(
+		`<!doctype html>
+<title>Components</title>
+<my-card>
+  <template shadowrootmode="open">
+    <style>p { color: blue }</style>
+    <p>Shadow intro</p>
+    <slot></slot>
+    <p hidden>Hidden shadow</p>
+    <p>Shadow outro</p>
+  </template>
+  <a href="/light-link">Slotted light</a>
+</my-card>`,
+		"components.html",
+	);
+	const shown = ["Shadow intro", "Slotted light", "Shadow outro"];
+	const page = text(await callTool("fetch_page", { url }));
+	assert.deepEqual(page.split("\n").filter(Boolean), shown);
+
+	const html = text(await callTool("fetch_page", { url, format: "html" }));
+	for (const marker of [...shown, "Hidden shadow"]) assert.ok(html.includes(marker), marker);
+
+	const markdown = text(await callTool("fetch_page", { url, format: "markdown" }));
+	for (const marker of shown) assert.ok(markdown.includes(marker), marker);
+	assert.ok(!markdown.includes("Hidden shadow"));
+
+	const scoped = text(await callTool("fetch_page", { url, selector: "my-card" }));
+	assert.deepEqual(scoped.split("\n").filter(Boolean), shown);
+});
+
 test("fetch_links returns the same list as -f links", opts, async () => {
 	const url = fixtureUrl(SPA, "spa.html");
 	const viaTool = await callTool("fetch_links", { url });

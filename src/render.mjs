@@ -680,11 +680,232 @@ function markdownConverter() {
 	});
 }
 
+// --- open shadow roots (#253) ---------------------------------------------
+//
+// `innerText`, `innerHTML` and Readability's document clone all walk the light
+// DOM only, so a page built from web components rendered as next to empty in
+// `-f text`, `-f html` and `-f markdown`, while `-f links` (whose CSS engine
+// pierces open roots) saw it all. What a person sees is the *flat tree*: an
+// open shadow root's content stands in for its host's light children, and a
+// `<slot>` shows the nodes assigned to it (or its fallback content when none
+// are) exactly where the slot sits. Unassigned light children and everything
+// in a closed root are not rendered at all.
+//
+// So the two in-page functions below rebuild each scope's flat tree as a
+// plain copy, slot assignment resolved, and read that; `readScope` chooses
+// between them and Playwright's own getters. Serialized into the page by
+// `page.evaluate` / `locator.evaluate`, they may not close over this module.
+// A scope with no open shadow root in its composed subtree never reaches
+// them: its output stays Playwright's own `innerText()` / `innerHTML()`,
+// byte for byte.
+
+// Which of `elements` hold an open shadow root in their composed subtree — the
+// element itself or any element below it, through light children and open
+// roots alike. `evaluateAll` passes the match list; `evaluate`, one element.
+function openShadowRoots(elements) {
+	const single = !Array.isArray(elements);
+	const list = single ? [elements] : elements;
+	// Named controls can hide DOM properties on a form. Use the Element
+	// prototype for both reading and traversal.
+	const shadowRootOf = (element) => Reflect.get(Element.prototype, "shadowRoot", element);
+	const childrenOf = (element) => Reflect.get(Element.prototype, "children", element);
+	const results = list.map((root) => {
+		const stack = [root];
+		while (stack.length) {
+			const element = stack.pop();
+			if (shadowRootOf(element)) return true;
+			for (const child of childrenOf(element)) stack.push(child);
+		}
+		return false;
+	});
+	return single ? results[0] : results;
+}
+
+// The flat tree of `el` (or, for `kind: "article"`, of the document's body)
+// as a plain copy, read the way `mode.kind` wants:
+//   - "text": `innerText` of the visible content, read from a layout.
+//   - "html": `innerHTML` of everything, as markup.
+//   - "markdown": `innerHTML` of the visible content, `<script>`/`<style>` out.
+//   - "article": Readability over a document clone with that body.
+function readComposed(el, mode) {
+	const HTML = "http://www.w3.org/1999/xhtml";
+	const kind = mode.kind;
+	// `innerText` falls back to an element's textContent when the element is
+	// not rendered; a scope that is hidden gets the same, everything in.
+	const rendered = kind !== "text" || Element.prototype.checkVisibility.call(el);
+	// Text is the only kind read from a layout, so the only one whose copy is
+	// built in the live document — and inserted into it just long enough to
+	// be read, never painted. Every other copy goes to an inert document,
+	// where no custom element constructor runs and nothing loads.
+	const live = kind === "text" && rendered;
+	// Markup is markup: the "html" copy keeps hidden content, and so does
+	// text read as textContent. The rest keep what a person can see.
+	const visible = kind === "markdown" || live;
+	const doc = el.ownerDocument;
+	const out = live ? doc : doc.implementation.createHTMLDocument("");
+
+	// What innerText reads off a layout, carried over as inline styles so the
+	// copy lays out like the original did, whatever stylesheet said so.
+	const CARRIED = ["display", "visibility", "white-space", "text-transform"];
+	// What the live copy must not carry. It is inserted into the page for a
+	// moment, and an attribute that starts a load can still fire its handler
+	// once the copy is gone (a broken <img> does); a style attribute is what
+	// the carried styles replace. A copy that is only ever read has no use
+	// for an inline event handler or an autofocus either.
+	const LOADING = new Set("img iframe embed object video audio input image use".split(" "));
+	const URL_ATTRS = new Set("src srcset srcdoc poster data href alt loading".split(" "));
+
+	const typeOf = (node) => Reflect.get(Node.prototype, "nodeType", node);
+	const nameOf = (node) => Reflect.get(Element.prototype, "localName", node);
+	const nsOf = (node) => Reflect.get(Element.prototype, "namespaceURI", node);
+	const attrsOf = (node) => Reflect.get(Element.prototype, "attributes", node);
+	const childrenOf = (node) => Reflect.get(Node.prototype, "childNodes", node);
+	const isElement = (node, name) =>
+		typeOf(node) === 1 && nsOf(node) === HTML && (name === undefined || nameOf(node) === name);
+
+	// One element's shell: same name and attributes, no children. A custom
+	// element's constructor must not run in the page — `cloneNode` runs it,
+	// and it would attach a fresh shadow root over the one being read — so
+	// the live copy stands such a host in as a <div> laid out like it. (An
+	// `is` attribute is harmless: only creation upgrades through it.)
+	function shell(node) {
+		const name = nameOf(node);
+		const custom = nsOf(node) === HTML && name.includes("-");
+		const copy = out.createElementNS(nsOf(node), live && custom ? "div" : name);
+		for (const attr of attrsOf(node)) {
+			const inert =
+				attr.name === "style" ||
+				attr.name === "autofocus" ||
+				attr.name.startsWith("on") ||
+				(LOADING.has(name) && URL_ATTRS.has(attr.name));
+			if (live && inert) continue;
+			copy.setAttributeNS(attr.namespaceURI, attr.name, attr.value);
+		}
+		if (live) {
+			const computed = doc.defaultView.getComputedStyle(node);
+			for (const prop of CARRIED) {
+				copy.style.setProperty(prop, computed.getPropertyValue(prop), "important");
+			}
+		}
+		return copy;
+	}
+
+	// `node` at its place in the flat tree.
+	function place(node, parent) {
+		if (typeOf(node) === 3) {
+			parent.append(out.createTextNode(node.data));
+			return;
+		}
+		if (typeOf(node) !== 1) {
+			// A comment is markup too; nothing else in a tree is.
+			if (typeOf(node) === 8 && !visible) parent.append(out.createComment(node.data));
+			return;
+		}
+		if (visible) {
+			// Script and style text is not page content, whatever a page's
+			// CSS does to the elements; nor is anything a person cannot see.
+			if (isElement(node, "script") || isElement(node, "style")) return;
+			if (!Element.prototype.checkVisibility.call(node, { visibilityProperty: true })) return;
+		}
+		// A template's children live in its content fragment; the inert
+		// document copies the whole thing in one go, nothing runs there.
+		if (!visible && isElement(node, "template")) {
+			parent.append(out.importNode(node, true));
+			return;
+		}
+		const copy = shell(node);
+		parent.append(copy);
+		fill(node, copy);
+	}
+
+	// The children of `node` as rendered: a host's light children are reached
+	// only through its slots, so its shadow root stands in for them.
+	function fill(node, copy) {
+		const shadow = Reflect.get(Element.prototype, "shadowRoot", node);
+		for (const child of childrenOf(shadow ?? node)) render(child, copy);
+	}
+
+	// `node` where it is rendered: a slot shows its assigned nodes, or its
+	// own children when nothing is assigned to it.
+	function render(node, parent) {
+		if (isElement(node, "slot")) {
+			const assigned = HTMLSlotElement.prototype.assignedNodes.call(node);
+			for (const kid of assigned.length > 0 ? assigned : childrenOf(node)) render(kid, parent);
+			return;
+		}
+		place(node, parent);
+	}
+
+	if (kind === "article") {
+		// Readability's own README documents running it against a live
+		// `document`, so hand it the DOM the browser already built (cloned —
+		// `parse()` mutates it), with the body swapped for its flat tree.
+		const clone = doc.cloneNode(true);
+		if (doc.body && clone.body) {
+			const body = out.createDocumentFragment();
+			for (const child of childrenOf(doc.body)) render(child, body);
+			clone.body.replaceChildren(body);
+		}
+		// Narrow the clone to the requested scope so --selector still means
+		// something; skip when the selector already names the root.
+		if (mode.selector) {
+			const scoped = clone.querySelector(mode.selector);
+			if (!scoped) return null;
+			if (scoped !== clone.body && scoped !== clone.documentElement) {
+				clone.body.replaceChildren(scoped);
+			}
+		}
+		// `Readability` is a global declared by the script injected before.
+		const article = new Readability(clone).parse();
+		if (!article) return null;
+		return { title: article.title ?? "", content: article.content ?? "" };
+	}
+
+	// The scope element itself is copied as-is, hidden or not.
+	const copy = shell(el);
+	fill(el, copy);
+	if (kind === "text" && !rendered) return copy.textContent;
+	if (!live) return copy.innerHTML;
+	doc.documentElement.append(copy);
+	try {
+		return copy.innerText ?? "";
+	} finally {
+		copy.remove();
+	}
+}
+
+// Every match of `scope`, joined with a newline: Playwright's own getter for a
+// match with no open shadow root below it, the flat tree for one with.
+async function readScope(page, scope, kind) {
+	const locator = page.locator(scope);
+	const count = await locator.count();
+	if (count === 0) return "";
+	const composed = await locator.evaluateAll(openShadowRoots);
+	const parts = [];
+	for (let i = 0; i < count; i++) {
+		const el = locator.nth(i);
+		parts.push(
+			composed[i]
+				? await el.evaluate(readComposed, { kind })
+				: kind === "text"
+					? await el.innerText()
+					: await el.innerHTML(),
+		);
+	}
+	return parts.join("\n");
+}
+
 // Readability's own README documents running it against a live `document`, so
 // hand it the DOM the browser already built (cloned — `parse()` mutates it).
 // Returns null when the page has no article-like content.
 async function readArticle(page, selector) {
 	await page.addScriptTag({ path: READABILITY_PATH });
+	const root = page.locator(":root");
+	// Readability's clone would walk the light DOM only; a page with an open
+	// shadow root gets its flat tree instead.
+	if (await root.evaluate(openShadowRoots)) {
+		return await root.evaluate(readComposed, { kind: "article", selector: selector ?? null });
+	}
 	return await page.evaluate((sel) => {
 		const doc = document.cloneNode(true);
 		if (sel) {
@@ -701,16 +922,6 @@ async function readArticle(page, selector) {
 		if (!article) return null;
 		return { title: article.title ?? "", content: article.content ?? "" };
 	}, selector ?? null);
-}
-
-async function scopedHtml(page, scope) {
-	const locator = page.locator(scope);
-	const count = await locator.count();
-	const parts = [];
-	for (let i = 0; i < count; i++) {
-		parts.push(await locator.nth(i).innerHTML());
-	}
-	return parts.join("\n");
 }
 
 async function extractMarkdown(page, { selector, readability }) {
@@ -745,7 +956,7 @@ async function extractMarkdown(page, { selector, readability }) {
 	// Either --no-readability, or Readability found nothing article-like and
 	// returned null. Convert the scoped markup verbatim — this is the
 	// no-heuristics path, and it keeps sparse pages from rendering as "".
-	return turndown.turndown(await scopedHtml(page, selector ?? "body")).trim();
+	return turndown.turndown(await readScope(page, selector ?? "body", "markdown")).trim();
 }
 
 // One record per link, `href<TAB>text`, returned unjoined: the text keeps
@@ -817,16 +1028,7 @@ async function extract(page, { format, selector, readability }) {
 	// contain more than one match (embedded documents produce multiple <body>
 	// elements, for instance), so collect them all rather than tripping
 	// Playwright's strict mode on an ambiguous locator.
-	const locator = page.locator(scope);
-	const count = await locator.count();
-	if (count === 0) return "";
-
-	const parts = [];
-	for (let i = 0; i < count; i++) {
-		const el = locator.nth(i);
-		parts.push(format === "html" ? await el.innerHTML() : await el.innerText());
-	}
-	return parts.join("\n");
+	return await readScope(page, scope, format);
 }
 
 export async function render(url, options = {}) {

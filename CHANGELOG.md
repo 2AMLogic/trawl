@@ -76,6 +76,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `TRAWL_MCP_MAX_CHARS` are unchanged. Library callers of `render()` with
   `format: "links"` now also receive `links`, the records `body` was joined
   from.
+- **Text, HTML and Markdown include content inside web components (#253).**
+  A page built on open shadow roots came out next to empty in `-f text`,
+  `-f html` and `-f markdown` — a component printed as an empty element, with
+  no warning and exit code 0 — while `-f links`, whose CSS engine pierces
+  open roots, saw its links. The three formats now print the page as it is
+  displayed: an open shadow root's content stands in for its host, and each
+  `<slot>` shows the nodes assigned to it, or its fallback content when none
+  are, so nested components work and slotted light DOM appears exactly once,
+  at the slot. Light children assigned to no slot are not printed, since they
+  are not rendered. Inside a shadow root, hidden elements and
+  `<script>`/`<style>` text stay out of text and Markdown output. `--selector`
+  works for an element that contains a component, for the host itself and for
+  an element inside an open shadow root. A closed shadow root is not read: its
+  content is not reachable, and its host prints with its light DOM only. A
+  page with no open shadow root gives byte-identical output in all three
+  formats, `-f links` order and output are unchanged, a `--screenshot` taken
+  in the same run still shows the page as rendered, and a shadow-root page
+  with a strict CSP — `require-trusted-types-for 'script'` included — still
+  extracts in text and HTML. MCP `fetch_page` returns the same content.
 
 ## [0.6.0] - 2026-12-24
 
