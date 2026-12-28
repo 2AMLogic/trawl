@@ -704,6 +704,88 @@ test("selected rows keep their columns when the row starting a span is left out"
 	assert.equal(alone.body, "|  |  |  |\n| --- | --- | --- |\n|  | $4 |  |");
 });
 
+test("a single selected row keeps its trailing column and the source table width", opts, async () => {
+	const url = fixtureUrl(`<!doctype html>
+		<table>
+			<thead><tr><th>City</th><th>Region</th><th>Country</th></tr></thead>
+			<tbody>
+				<tr><td>Versailles</td><td rowspan="2">Île-de-France</td></tr>
+				<tr class="sale"><td>Paris</td></tr>
+			</tbody>
+		</table>
+		<table><tr class="layout"><td><h2>Layout</h2></td></tr></table>`, "trailing-span.html");
+	const markdown = { format: "markdown", readability: false };
+	const { body } = await render(url, { ...markdown, selector: "tr.sale" });
+	assert.equal(body, "|  |  |  |\n| --- | --- | --- |\n| Paris |  |  |");
+	const layout = await render(url, { ...markdown, selector: "tr.layout" });
+	assert.equal(layout.body, "## Layout");
+});
+
+test("Markdown orders the footer after the body even when the footer comes first in markup", opts, async () => {
+	const url = fixtureUrl(`<!doctype html>
+		<title>Monthly costs</title><nav>Site navigation</nav>
+		<article><h1>Monthly costs</h1><p>${PROSE.repeat(3)}</p>
+		<table>
+			<tfoot><tr><td>Total</td><td>30</td></tr></tfoot>
+			<tbody><tr><th>Month</th><th>Cost</th></tr>
+			<tr><td>January</td><td>10</td></tr><tr><td>February</td><td>20</td></tr></tbody>
+		</table>
+		<p>${PROSE.repeat(2)}</p></article>`, "footer-first.html");
+	const expected = "| Month | Cost |\n| --- | --- |\n| January | 10 |\n| February | 20 |\n| Total | 30 |";
+	for (const readability of [true, false]) {
+		const { body } = await render(url, { format: "markdown", readability });
+		assert.ok(body.includes(expected), body);
+		if (readability) assert.doesNotMatch(body, /Site navigation/);
+	}
+	const scoped = await render(url, {
+		format: "markdown",
+		readability: false,
+		selector: "tfoot, tbody tr:first-child",
+	});
+	assert.equal(scoped.body, "| Month | Cost |\n| --- | --- |\n| Total | 30 |");
+});
+
+test("a source row attribute does not hide visible Markdown content", opts, async () => {
+	const url = fixtureUrl(`<!doctype html>
+		<title>Monthly costs</title><nav>Site navigation</nav>
+		<article><h1>Monthly costs</h1><p>${PROSE.repeat(3)}</p>
+		<table id="costs">
+			<thead><tr><th>Kind</th><th>Amount</th></tr></thead>
+			<tbody><tr><td>Fee</td><td>$12</td></tr>
+			<tr class="sum" data-trawl-unselected><td>Sum</td><td>Monthly total</td></tr></tbody>
+		</table>
+		<p>${PROSE.repeat(2)}</p></article>`, "source-row-attribute.html");
+	for (const readability of [true, false]) {
+		const { body } = await render(url, { format: "markdown", readability });
+		assert.ok(body.includes("| Fee | $12 |\n| Sum | Monthly total |"), body);
+		if (readability) assert.doesNotMatch(body, /Site navigation/);
+	}
+	const scoped = await render(url, { format: "markdown", readability: false, selector: "#costs thead, .sum" });
+	assert.equal(scoped.body, "| Kind | Amount |\n| --- | --- |\n| Sum | Monthly total |");
+});
+
+test("a selected table row keeps nested rows and its place among other matches", opts, async () => {
+	const url = fixtureUrl(`<!doctype html>
+		<div class="note"><p>Before.</p></div>
+		<table>
+			<tr><td>Omitted</td><td>Omitted</td></tr>
+			<tr class="chosen"><td>Selected</td><td>
+				<table><tr><th>Name</th></tr><tr><td>Alice</td></tr></table>
+			</td></tr>
+		</table>
+		<div class="note"><p>After.</p></div>`, "scoped-nested-table.html");
+	const { body } = await render(url, {
+		format: "markdown",
+		readability: false,
+		selector: ".note, tr.chosen",
+	});
+	assert.equal(body, [
+		"Before.",
+		"|  |  |\n| --- | --- |\n| Selected | \\| Name \\| \\| --- \\| \\| Alice \\| |",
+		"After.",
+	].join("\n\n"));
+});
+
 test("unwraps a one-cell table and keeps a headerless table valid", opts, async () => {
 	const { body } = await render(fixtureUrl(TABLE_PAGE, "tables.html"), {
 		format: "markdown",

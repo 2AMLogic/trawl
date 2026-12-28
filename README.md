@@ -270,8 +270,9 @@ and its cells keep their links and inline code:
 | Basic | `$5` |
 ```
 
-The first row is the header when it sits in a `<thead>` or is all `<th>`;
-a table without one gets an empty header row, which Markdown requires. A
+Rows follow browser table order, with head rows first and foot rows last.
+The first row is the header when it sits in a `<thead>` or is all `<th>`.
+A table without one gets an empty header row, which Markdown requires. A
 `<br>` or a block element (`<p>`, a list) inside a cell is joined onto the
 cell's one line, and a pipe is escaped as `\|`, including inside inline code
 and links, so neither breaks the row. `colspan` and `rowspan` cells sit in
@@ -280,15 +281,16 @@ stops at the end of its row group (`<thead>`, `<tbody>` or `<tfoot>`).
 `rowspan="0"` covers all remaining rows in that group.
 
 A `<caption>` becomes a paragraph before the table, even when the table has
-no rows or a single cell. A single cell keeps its original structure without
-the table wrapper. A table nested in a cell is written on one line inside
-that cell. Readability still drops tables it takes for layout.
+no rows or a single cell. A table with one row and one column is unwrapped,
+keeping the cell's original structure. A table nested in a cell is written
+on one line inside that cell. Readability still drops tables it takes for
+layout.
 
 With `--no-readability`, a `--selector` naming a `table`, `tbody` or `tr`
 converts the matches as tables. Rows and sections from each table stay
-together, with separate headers for separate tables. A selected row keeps
-the columns it has in the whole table, also when the cell spanning into it is
-in a row that was not selected.
+together, with separate headers for separate tables. Selected rows keep the
+width of the source table and the original position of every cell, including
+when an omitted row spans into the selection.
 
 ### Iframes
 

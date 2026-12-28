@@ -85,6 +85,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   cell, so rows and columns could not be recovered. A table is now a pipe
   table with the same rows and columns, on both the Readability and the
   `--no-readability` path, and its cells keep their links and inline code.
+  Rows follow browser table order, with foot rows after the body.
   The first row is the header when it is in a `<thead>` or all `<th>`; a
   table without one gets the empty header row Markdown requires. A `<br>` or
   a block element in a cell is joined onto the cell's one line and a pipe is
@@ -93,16 +94,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   leaves the cells it spans empty. A rowspan stops at the end of its row group,
   and `rowspan="0"` covers the rest of that group. A `<caption>` becomes a
   paragraph even for a table with no rows or a single cell. A nested table
-  fits on one line inside its cell, and a single-cell table is unwrapped.
+  fits on one line inside its cell, and a table with one row and one column
+  is unwrapped.
   Readability still drops tables it takes for layout. With `--no-readability`,
   a `--selector` naming a `table`, `tbody` or `tr` keeps rows and sections
-  grouped by their original table, each with its own header, and selected rows
-  keep their source columns. A `colspan` is capped at 1000, as browsers do.
-  The same Markdown
-  conversion applies to frames read with `--include-frames`.
+  grouped by their original table, each with its own header. Selected rows
+  retain their table's width and the original position of every cell. A
+  `colspan` is capped at 1000, as browsers do. The same Markdown conversion
+  applies to frames read with `--include-frames`.
   Fenced code blocks keep their language tag on the Readability path
   (` ```js `), which Readability stripped with the rest of the class
-  attributes. Markdown for a page without a table is unchanged.
+  attributes.
 - **The MCP server stops a render when the call is cancelled or the client
   disconnects (#233).** A cancelled tool call used to run on until it finished
   or timed out, with its browser open and possibly still to request the page.

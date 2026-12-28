@@ -4,23 +4,24 @@
 
 import TurndownService from "turndown";
 
-// Marks a row that is in the markup only so the spans around it resolve: it
-// takes its place in the grid and is left out of the output. `--selector`
-// sets it on the rows it did not match.
-export const UNSELECTED_ROW = "data-trawl-unselected";
-
 // The browser caps `colspan` here; Domino reflects whatever the page says.
 const MAX_COLSPAN = 1000;
 
 // Domino's table.rows and row.cells include descendants of nested tables.
-// Keep each row's actual parent so adjacent <tbody> elements stay distinct.
+// Visit the table's own groups in browser row order and keep each row's
+// actual parent so adjacent <tbody> elements stay distinct.
 function tableRows(table) {
 	const children = Array.from(table.children);
-	return children
-		.flatMap((child) => child.localName === "tr" ? [child] : Array.from(child.children))
-		.filter((row) => row.localName === "tr")
+	const groups = [
+		...children.filter((child) => child.localName === "thead"),
+		...children.filter((child) => child.localName === "tbody" || child.localName === "tr"),
+		...children.filter((child) => child.localName === "tfoot"),
+	];
+	return groups
+		.flatMap((group) => group.localName === "tr"
+			? [group]
+			: Array.from(group.children).filter((child) => child.localName === "tr"))
 		.map((row) => ({
-			selected: !row.hasAttribute(UNSELECTED_ROW),
 			group: row.parentNode,
 			cells: Array.from(row.children).filter(
 				(cell) => cell.localName === "td" || cell.localName === "th",
@@ -43,15 +44,15 @@ function cellLine(content) {
 // `colspan` sits in its first column followed by empty ones; a cell with
 // `rowspan` sits in its first row, and the rows it spans hold an empty cell
 // in that column. Markdown has no merged cells, and this keeps every row
-// the width of the table. Every row is walked, so that spans are counted
-// against the source; a row is returned if it is selected and either has
-// cells or is covered by a span from above.
-function tableGrid(rows, converted) {
+// the width of the source table. Every row contributes to its dimensions
+// and spans. The output includes selected rows with cells or spans.
+function tableGrid(rows, converted, selectedRows) {
 	const grid = [];
 	let coveredUntil = [];
 	let width = 0;
+	let height = 0;
 	rows.forEach((row, r) => {
-		const { group, cells, selected } = row;
+		const { group, cells } = row;
 		// A zero rowspan lasts until the group changes. Track only the end
 		// of each column's span, even if the declared height is enormous.
 		if (group !== rows[r - 1]?.group) coveredUntil = [];
@@ -59,10 +60,8 @@ function tableGrid(rows, converted) {
 		const skipCovered = () => {
 			while (coveredUntil[line.length] > r) line.push("");
 		};
-		let offset = 0;
 		for (const cell of cells) {
 			skipCovered();
-			if (cell === cells[0]) offset = line.length;
 			const end = cell.rowSpan === 0 ? Infinity : r + cell.rowSpan;
 			const span = Math.min(cell.colSpan || 1, MAX_COLSPAN);
 			for (let i = 0; i < span; i++) {
@@ -74,11 +73,12 @@ function tableGrid(rows, converted) {
 		for (let i = line.length; i < coveredUntil.length; i++) {
 			if (coveredUntil[i] > r) while (line.length <= i) line.push("");
 		}
-		if (!selected || line.length === 0) return;
-		grid.push({ ...row, offset, line });
+		if (line.length === 0) return;
+		height++;
 		width = Math.max(width, line.length);
+		if (!selectedRows || selectedRows[r]) grid.push({ ...row, line });
 	});
-	return { grid, width };
+	return { grid, width, height };
 }
 
 const pipeRow = (cells) => `| ${cells.join(" | ")} |`;
@@ -100,20 +100,19 @@ function pipeTable(grid, width) {
 	return lines.join("\n");
 }
 
-function tableMarkdown(table, converted) {
+function tableMarkdown(table, converted, selectedRows) {
 	const caption = Array.from(table.children).find((child) => child.localName === "caption");
 	const title = converted.get(caption);
-	const { grid, width } = tableGrid(tableRows(table), converted);
+	const { grid, width, height } = tableGrid(tableRows(table), converted, selectedRows);
 	if (grid.length === 0) return title ?? "";
-	// Unwrap a single cell so a page wrapped in one keeps its structure.
-	const [first] = grid;
-	const body = grid.length === 1 && first.cells.length === 1 && first.offset === 0
-		? converted.get(first.cells[0])
+	// Unwrap a one-row, one-column source table so layout keeps its structure.
+	const body = width === 1 && height === 1
+		? converted.get(grid[0].cells[0])
 		: pipeTable(grid, width);
 	return [title, body].filter(Boolean).join("\n\n");
 }
 
-export function markdownConverter() {
+export function markdownConverter(selectedRows) {
 	// Turndown's defaults are setext headings and 4-space-indented code; both
 	// lose information the moment output is re-parsed, so pin the ATX/fenced
 	// forms every Markdown consumer expects.
@@ -134,7 +133,12 @@ export function markdownConverter() {
 	});
 	turndown.addRule("table", {
 		filter: "table",
-		replacement: (_content, table) => `\n\n${tableMarkdown(table, converted)}\n\n`,
+		replacement: (_content, table) => {
+			// A selection describes the outer table of this fragment in browser
+			// row order. Tables inside its cells are converted in full.
+			const selection = selectedRows && !table.parentElement.closest("table") ? selectedRows : undefined;
+			return `\n\n${tableMarkdown(table, converted, selection)}\n\n`;
+		},
 	});
 	return turndown;
 }
