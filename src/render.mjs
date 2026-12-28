@@ -861,8 +861,16 @@ function readComposed(el, mode) {
 	}
 
 	// `node` at its place in the flat tree.
-	function place(node, parent) {
+	function render(node, parent, parentContentsStyle) {
 		if (typeOf(node) === 3) {
+			if (parentContentsStyle) {
+				// A display: contents parent has no box to test. Its text
+				// can still have a layout, even through a slot.
+				if (parentContentsStyle.visibility !== "visible") return;
+				const range = doc.createRange();
+				range.selectNodeContents(node);
+				if (!range.getClientRects().length) return;
+			}
 			parent.append(out.createTextNode(node.data));
 			return;
 		}
@@ -871,11 +879,22 @@ function readComposed(el, mode) {
 			if (typeOf(node) === 8 && !visible) parent.append(out.createComment(node.data));
 			return;
 		}
+		let contentsStyle;
 		if (visible) {
 			// Script and style text is not page content, whatever a page's
 			// CSS does to the elements; nor is anything a person cannot see.
 			if (isElement(node, "script") || isElement(node, "style")) return;
-			if (!Element.prototype.checkVisibility.call(node, { visibilityProperty: true })) return;
+			if (!Element.prototype.checkVisibility.call(node, { visibilityProperty: true })) {
+				contentsStyle = doc.defaultView.getComputedStyle(node);
+				if (contentsStyle.display !== "contents") return;
+			}
+		}
+		if (isElement(node, "slot")) {
+			const assigned = HTMLSlotElement.prototype.assignedNodes.call(node);
+			for (const child of assigned.length ? assigned : childrenOf(node)) {
+				render(child, parent, contentsStyle);
+			}
+			return;
 		}
 		// A template's children live in its content fragment; the inert
 		// document copies the whole thing in one go, nothing runs there.
@@ -886,25 +905,14 @@ function readComposed(el, mode) {
 		const copy = shell(node);
 		if (mode.rowSources && isElement(node, "tr")) mode.rowSources.set(copy, node);
 		parent.append(copy);
-		fill(node, copy);
+		fill(node, copy, contentsStyle);
 	}
 
 	// The children of `node` as rendered: a host's light children are reached
 	// only through its slots, so its shadow root stands in for them.
-	function fill(node, copy) {
+	function fill(node, copy, contentsStyle) {
 		const shadow = Reflect.get(Element.prototype, "shadowRoot", node);
-		for (const child of childrenOf(shadow ?? node)) render(child, copy);
-	}
-
-	// `node` where it is rendered: a slot shows its assigned nodes, or its
-	// own children when nothing is assigned to it.
-	function render(node, parent) {
-		if (isElement(node, "slot")) {
-			const assigned = HTMLSlotElement.prototype.assignedNodes.call(node);
-			for (const kid of assigned.length > 0 ? assigned : childrenOf(node)) render(kid, parent);
-			return;
-		}
-		place(node, parent);
+		for (const child of childrenOf(shadow ?? node)) render(child, copy, contentsStyle);
 	}
 
 	if (kind === "article") {

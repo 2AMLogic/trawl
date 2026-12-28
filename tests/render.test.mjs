@@ -1096,6 +1096,22 @@ test("converts a table named by --selector without Readability", opts, async () 
 	);
 });
 
+test("scoped Markdown keeps visible text in display: contents wrappers inside a shadow root", opts, async () => {
+	const url = fixtureUrl(`<!doctype html>
+		<plan-card><template shadowrootmode="open">
+			<style>.contents { display: contents }</style>
+			<p id="note">Basic <span class="contents">includes <em>setup</em><b hidden>extra</b></span>.</p>
+			<table><tr><th>Plan</th><th>Price</th></tr>
+				<tr class="price"><td>Basic</td><td><span class="contents" style="visibility:hidden">old price<code style="visibility:visible"><slot>fallback</slot></code></span></td></tr>
+			</table>
+		</template>$5</plan-card>`, "boxless-shadow.html");
+	const raw = { format: "markdown", readability: false };
+	const note = await render(url, { ...raw, selector: "#note" });
+	assert.equal(note.body, "Basic includes _setup_.");
+	const price = await render(url, { ...raw, selector: "tr.price" });
+	assert.equal(price.body, "|  |  |\n| --- | --- |\n| Basic | `$5` |");
+});
+
 test("a shadow table keeps slotted cells and row spans in Markdown", opts, async () => {
 	const url = fixtureUrl(`<!doctype html>
 		<title>Plan prices</title><nav>Site navigation</nav>

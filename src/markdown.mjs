@@ -31,12 +31,12 @@ function tableRows(table) {
 
 // A cell's content on one line. A pipe table cell cannot hold a line break
 // (`<br>`) or a block element (`<p>`, a list, a nested table), so their
-// Markdown is joined with a space; an unescaped pipe would end the cell, so
-// every pipe is escaped, including the one inside a code span or a link.
+// Markdown is joined with a space. Skip existing backslash escapes so a
+// nested table's escaped pipes stay escaped when its rows are flattened.
 function cellLine(content) {
 	return content
 		.replace(/[ \t]*\n+[ \t]*/g, " ")
-		.replaceAll("|", "\\|")
+		.replace(/\\[\s\S]|\|/g, (match) => match === "|" ? "\\|" : match)
 		.trim();
 }
 
@@ -120,6 +120,17 @@ export function markdownConverter(selectedRows) {
 		headingStyle: "atx",
 		codeBlockStyle: "fenced",
 		bulletListMarker: "-",
+	});
+	// A backtick span preserves backslashes literally. Before a pipe, adding
+	// a table escape can leave an even run that GFM readers split. Use inline
+	// HTML for this case, encoding punctuation so the code stays literal.
+	turndown.addRule("tableCodeWithBackslashPipe", {
+		filter: (node) => node.nodeName === "CODE" && node.parentNode.nodeName !== "PRE"
+			&& node.textContent.includes("\\|") && node.closest("td, th"),
+		replacement: (_content, node) => {
+			const literal = node.textContent.replace(/[\p{P}\p{S}]/gu, (c) => `&#${c.codePointAt(0)};`);
+			return `<code>${literal}</code>`;
+		},
 	});
 	// Turndown visits children first. Save each replacement before it joins
 	// the cells, so nested tables need only one conversion per descendant.

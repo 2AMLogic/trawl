@@ -4,6 +4,8 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import domino from "@mixmark-io/domino";
+import { marked } from "marked";
 import TurndownService from "turndown";
 import { markdownConverter } from "../src/markdown.mjs";
 
@@ -37,6 +39,30 @@ test("a pipe in a cell does not end the cell", () => {
 		md(`<table><tr><th>Name</th><th>Cmd</th></tr><tr><td>a | b</td><td><code>x | y</code></td></tr></table>`),
 		"| Name | Cmd |\n| --- | --- |\n| a \\| b | `x \\| y` |",
 	);
+});
+
+test("a GFM reader recovers backslashes and pipes in code and the following cell", () => {
+	for (const count of [0, 1, 2, 3]) {
+		const pattern = `foo${"\\".repeat(count)}|bar`;
+		const text = `${pattern} **literal** & <end>`;
+		const table = `<table><tr><th>Code</th><th>Meaning</th></tr>
+			<tr><td><code>${pattern} **literal** &amp; &lt;end&gt;</code></td><td>literal pipe</td></tr></table>`;
+		const doc = domino.createDocument(marked.parse(md(table)));
+		const cells = doc.querySelectorAll("tbody td");
+		assert.deepEqual(Array.from(cells, (cell) => cell.textContent), [text, "literal pipe"]);
+		assert.equal(cells[0].querySelector("code")?.textContent, text);
+	}
+});
+
+test("flattening a nested table keeps its escaped pipes within the outer cell", () => {
+	const table = `<table><tr><th>Examples</th><th>Meaning</th></tr><tr><td>
+		<table><tr><th>Command</th></tr><tr><td><code>a|b</code></td></tr></table>
+		</td><td>literal pipe</td></tr></table>`;
+	const cells = domino.createDocument(marked.parse(md(table))).querySelectorAll("tbody td");
+	assert.deepEqual(Array.from(cells, (cell) => cell.textContent), [
+		"| Command | | --- | | a|b |",
+		"literal pipe",
+	]);
 });
 
 test("a line break or block element in a cell does not break the row", () => {
