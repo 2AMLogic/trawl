@@ -1,0 +1,138 @@
+// The Markdown converter's table rule, on HTML strings directly: no browser
+// needed, so every case here runs on any checkout. The same rule through
+// `render()`, with and without Readability, is in tests/render.test.mjs.
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import TurndownService from "turndown";
+import { markdownConverter } from "../src/markdown.mjs";
+
+const md = (html) => markdownConverter().turndown(html);
+
+test("a table with a header row becomes a pipe table", () => {
+	assert.equal(
+		md(`<table><tr><th>A</th><th>B</th></tr><tr><td>1</td><td>2</td></tr></table>`),
+		"| A | B |\n| --- | --- |\n| 1 | 2 |",
+	);
+	assert.equal(
+		md(`<table><thead><tr><th>A</th><th>B</th></tr></thead><tbody><tr><td>1</td><td>2</td></tr><tr><td>3</td><td>4</td></tr></tbody></table>`),
+		"| A | B |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |",
+	);
+});
+
+test("a table without a header row gets an empty header row", () => {
+	assert.equal(
+		md(`<table><tbody><tr><td>A</td><td>B</td></tr><tr><td>1</td><td>2</td></tr></tbody></table>`),
+		"|  |  |\n| --- | --- |\n| A | B |\n| 1 | 2 |",
+	);
+	// Row headers alone (`<th scope="row">`) do not make a header row.
+	assert.equal(
+		md(`<table><tr><th scope="row">A</th><td>1</td></tr><tr><th scope="row">B</th><td>2</td></tr></table>`),
+		"|  |  |\n| --- | --- |\n| A | 1 |\n| B | 2 |",
+	);
+});
+
+test("a pipe in a cell does not end the cell", () => {
+	assert.equal(
+		md(`<table><tr><th>Name</th><th>Cmd</th></tr><tr><td>a | b</td><td><code>x | y</code></td></tr></table>`),
+		"| Name | Cmd |\n| --- | --- |\n| a \\| b | `x \\| y` |",
+	);
+});
+
+test("a line break or block element in a cell does not break the row", () => {
+	assert.equal(
+		md(`<table><tr><th>A</th></tr><tr><td>one<br>two</td></tr><tr><td><p>para one</p><p>para two</p></td></tr></table>`),
+		"| A |\n| --- |\n| one two |\n| para one para two |",
+	);
+});
+
+test("links, inline code and emphasis inside cells are kept", () => {
+	assert.equal(
+		md(`<table><tr><th>Link</th><th>Code</th><th>Em</th></tr><tr><td><a href="https://example.com/x?a=1&amp;b=2">ex</a></td><td><code>npm i</code></td><td><strong>bold</strong> <em>it</em></td></tr></table>`),
+		"| Link | Code | Em |\n| --- | --- | --- |\n| [ex](https://example.com/x?a=1&b=2) | `npm i` | **bold** _it_ |",
+	);
+});
+
+test("a colspan cell is followed by empty cells in the row", () => {
+	assert.equal(
+		md(`<table><tr><th>A</th><th>B</th><th>C</th></tr><tr><td colspan="2">ab</td><td>c</td></tr><tr><td>a</td><td>b</td><td>c</td></tr></table>`),
+		"| A | B | C |\n| --- | --- | --- |\n| ab |  | c |\n| a | b | c |",
+	);
+});
+
+test("a rowspan cell sits in its first row; the rows it spans are empty there", () => {
+	assert.equal(
+		md(`<table><tr><th>A</th><th>B</th></tr><tr><td rowspan="2">a</td><td>b1</td></tr><tr><td>b2</td></tr></table>`),
+		"| A | B |\n| --- | --- |\n| a | b1 |\n|  | b2 |",
+	);
+	assert.equal(
+		md(`<table><tr><th>A</th><th>B</th><th>C</th></tr><tr><td rowspan="2" colspan="2">ab</td><td>c1</td></tr><tr><td>c2</td></tr></table>`),
+		"| A | B | C |\n| --- | --- | --- |\n| ab |  | c1 |\n|  |  | c2 |",
+	);
+});
+
+test("a nested table is written as a one-line table inside its cell", () => {
+	const body = md(
+		`<table><tr><th>A</th></tr><tr><td><table><tr><th>x</th><th>y</th></tr><tr><td>1</td><td>2</td></tr></table></td></tr></table>`,
+	);
+	assert.equal(body, "| A |\n| --- |\n| \\| x \\| y \\| \\| --- \\| --- \\| \\| 1 \\| 2 \\| |");
+	// Every nested cell's text is still there, on the outer row's line.
+	assert.match(body, /^\| .*x.*y.*1.*2.* \|$/m);
+});
+
+test("a layout table becomes a pipe table, losing no text", () => {
+	assert.equal(
+		md(`<table role="presentation"><tr><td>nav</td><td><a href="/x">home</a></td></tr><tr><td colspan="2">body</td></tr></table>`),
+		"|  |  |\n| --- | --- |\n| nav | [home](/x) |\n| body |  |",
+	);
+});
+
+test("a one-cell table is unwrapped: its content keeps its structure", () => {
+	assert.equal(
+		md(`<table><tr><td><h2>Title</h2><p>Some <b>text</b>.</p><ul><li>a</li></ul></td></tr></table>`),
+		"## Title\n\nSome **text**.\n\n-   a",
+	);
+});
+
+test("a caption becomes the paragraph before the table", () => {
+	assert.equal(
+		md(`<table><caption>Table 1: Prices</caption><tr><th>A</th></tr><tr><td>1</td></tr></table>`),
+		"Table 1: Prices\n\n| A |\n| --- |\n| 1 |",
+	);
+	// An empty one adds nothing.
+	assert.equal(
+		md(`<table><caption> </caption><tr><th>A</th></tr><tr><td>1</td></tr></table>`),
+		"| A |\n| --- |\n| 1 |",
+	);
+});
+
+test("a table keeps its place among the page's other blocks", () => {
+	assert.equal(
+		md(`<h1>Heading</h1><p>Before.</p><table><thead><tr><th>A</th><th>B</th></tr></thead><tbody><tr><td>1</td><td>2</td></tr></tbody></table><p>After.</p>`),
+		"# Heading\n\nBefore.\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\nAfter.",
+	);
+});
+
+test("every row is as wide as the widest", () => {
+	assert.equal(
+		md(`<table><tr><th>A</th><th>B</th></tr><tr><td>1</td></tr><tr><td>1</td><td>2</td><td>3</td></tr></table>`),
+		"| A | B |  |\n| --- | --- | --- |\n| 1 |  |  |\n| 1 | 2 | 3 |",
+	);
+});
+
+test("a table with nothing in it converts to nothing", () => {
+	assert.equal(md(`<p>x</p><table></table><table><tr></tr></table><p>y</p>`), "x\n\ny");
+});
+
+test("markup without a table converts exactly as Turndown would", () => {
+	const page = `<h1>Heading</h1><p>Some <em>prose</em> with a <a href="https://example.com">link</a>.</p>
+		<h2>Sub</h2><ul><li>alpha</li><li>beta</li></ul><ol><li>first</li><li>second</li></ol>
+		<pre><code class="language-js">const answer = 42;</code></pre><blockquote><p>Quoted.</p></blockquote>
+		<p>A | pipe, a<br>break, and an <img src="/l.png" alt="Logo">.</p>`;
+	const plain = new TurndownService({
+		headingStyle: "atx",
+		codeBlockStyle: "fenced",
+		bulletListMarker: "-",
+	});
+	assert.equal(md(page), plain.turndown(page));
+});

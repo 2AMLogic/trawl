@@ -257,6 +257,30 @@ and can eat the content on docs sites and single-column apps — pass
 `--no-readability` to convert the page as-is, or use `-f text`, which is never
 filtered.
 
+A table becomes a pipe table with the same rows and columns, on either path,
+and its cells keep their links and inline code:
+
+```markdown
+| Plan | Price |
+| --- | --- |
+| Basic | `$5` |
+```
+
+The first row is the header when it sits in a `<thead>` or is all `<th>`;
+a table without one gets an empty header row, which Markdown requires. A
+`<br>` or a block element (`<p>`, a list) inside a cell is joined onto the
+cell's one line, and a pipe is escaped as `\|`, including inside inline code
+and links, so neither breaks the row. `colspan` and `rowspan` cells sit in
+their first row and column and leave the cells they span empty, since
+Markdown has no merged cells. A `<caption>` becomes the paragraph before the
+table; a table nested in a cell is written as a one-line table inside it; a
+table with a single cell is page layout rather than data, so its content is
+kept as it is. Readability still decides which tables are content and drops
+the ones it takes for layout, as before. With `--no-readability`, a
+`--selector` naming a `table`, `tbody` or `tr` converts what it matched as a
+table — rows selected together stay one table — where the cell text used to
+run together.
+
 ### Pages that never go idle
 
 The default `--wait-until networkidle` waits for the page to stop making

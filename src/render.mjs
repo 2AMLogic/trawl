@@ -3,7 +3,6 @@
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { chromium } from "playwright-core";
-import TurndownService from "turndown";
 import { AbortError, throwIfAborted } from "./abort.mjs";
 import { resolveExecutablePath } from "./browser.mjs";
 import {
@@ -24,6 +23,7 @@ import {
 	CooldownError,
 	createCooldownStore,
 } from "./cooldown.mjs";
+import { markdownConverter } from "./markdown.mjs";
 import { createPacer, validateMinInterval } from "./pacing.mjs";
 import {
 	ROBOTS_TIMEOUT_MS,
@@ -669,17 +669,6 @@ export async function defaultUserAgent() {
 const require = createRequire(import.meta.url);
 const READABILITY_PATH = require.resolve("@mozilla/readability/Readability.js");
 
-function markdownConverter() {
-	// Turndown's defaults are setext headings and 4-space-indented code; both
-	// lose information the moment output is re-parsed, so pin the ATX/fenced
-	// forms every Markdown consumer expects.
-	return new TurndownService({
-		headingStyle: "atx",
-		codeBlockStyle: "fenced",
-		bulletListMarker: "-",
-	});
-}
-
 // Readability's own README documents running it against a live `document`, so
 // hand it the DOM the browser already built (cloned — `parse()` mutates it).
 // Returns null when the page has no article-like content.
@@ -697,20 +686,33 @@ async function readArticle(page, selector) {
 			}
 		}
 		// `Readability` is a global declared by the script injected above.
-		const article = new Readability(doc).parse();
+		// `keepClasses`: Readability strips every class by default, and with
+		// them the `language-*` Turndown reads a code fence's tag from.
+		const article = new Readability(doc, { keepClasses: true }).parse();
 		if (!article) return null;
 		return { title: article.title ?? "", content: article.content ?? "" };
 	}, selector ?? null);
 }
 
+// Table rows and sections are parsed only inside a <table>: handed to the
+// Markdown converter on their own, their tags are dropped and the cell text
+// runs together. A match from inside a table is wrapped in one.
 async function scopedHtml(page, scope) {
-	const locator = page.locator(scope);
-	const count = await locator.count();
-	const parts = [];
-	for (let i = 0; i < count; i++) {
-		parts.push(await locator.nth(i).innerHTML());
-	}
-	return parts.join("\n");
+	return await page.locator(scope).evaluateAll((elements) => {
+		const part = (el) =>
+			["tbody", "thead", "tfoot", "tr"].includes(el.localName);
+		// Rows of one table selected together (`tbody tr`) stay one table.
+		if (elements.length && elements.every(part)) {
+			return `<table>${elements.map((el) => el.outerHTML).join("")}</table>`;
+		}
+		return elements
+			.map((el) => {
+				if (el.localName === "table") return el.outerHTML;
+				if (part(el)) return `<table>${el.outerHTML}</table>`;
+				return el.innerHTML;
+			})
+			.join("\n");
+	});
 }
 
 async function extractMarkdown(page, { selector, readability }) {

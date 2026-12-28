@@ -56,6 +56,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`-f markdown` keeps tables (#254).** Every table became one paragraph per
+  cell, so rows and columns could not be recovered. A table is now a pipe
+  table with the same rows and columns, on both the Readability and the
+  `--no-readability` path, and its cells keep their links and inline code.
+  The first row is the header when it is in a `<thead>` or all `<th>`; a
+  table without one gets the empty header row Markdown requires. A `<br>` or
+  a block element in a cell is joined onto the cell's one line and a pipe is
+  escaped as `\|`, inside inline code and links too, so neither breaks the
+  row. A `colspan` or `rowspan` cell sits in its first row and column and
+  leaves the cells it span empty; a `<caption>` becomes the paragraph before
+  the table; a table nested in a cell is written as a one-line table inside
+  it; a single-cell table is unwrapped, its content kept as it is.
+  Readability still drops the tables it takes for layout, as before. With
+  `--no-readability`, a `--selector` naming a `table`, `tbody` or `tr`
+  converts what it matched as a table, rows selected together staying one
+  table, where the cell text used to run together (`A B 1 2` became `AB12`).
+  Fenced code blocks keep their language tag on the Readability path
+  (` ```js `), which Readability stripped with the rest of the class
+  attributes. Markdown for a page without a table is unchanged.
 - **The MCP server stops a render when the call is cancelled or the client
   disconnects (#233).** A cancelled tool call used to run on until it finished
   or timed out, with its browser open and possibly still to request the page.
