@@ -811,6 +811,7 @@ function readComposed(el, mode) {
 	// Markup is markup: the "html" copy keeps hidden content, and so does
 	// text read as textContent. The rest keep what a person can see.
 	const visible = kind === "markdown" || live;
+	const markdown = kind === "markdown" || kind === "article";
 	const doc = el.ownerDocument;
 	const out = live ? doc : doc.implementation.createHTMLDocument("");
 
@@ -832,6 +833,7 @@ function readComposed(el, mode) {
 	const childrenOf = (node) => Reflect.get(Node.prototype, "childNodes", node);
 	const isElement = (node, name) =>
 		typeOf(node) === 1 && nsOf(node) === HTML && (name === undefined || nameOf(node) === name);
+	const isCheckbox = (node) => isElement(node, "input") && node.type === "checkbox";
 
 	// One element's shell: same name and attributes, no children. A custom
 	// element's constructor must not run in the page — `cloneNode` runs it,
@@ -851,6 +853,8 @@ function readComposed(el, mode) {
 			if (live && inert) continue;
 			copy.setAttributeNS(attr.namespaceURI, attr.name, attr.value);
 		}
+		// Markdown reports a checkbox as it stands, not as the page wrote it.
+		if (markdown && isCheckbox(node)) copy.toggleAttribute("checked", node.checked);
 		if (live) {
 			const computed = doc.defaultView.getComputedStyle(node);
 			for (const prop of CARRIED) {
@@ -884,7 +888,11 @@ function readComposed(el, mode) {
 			// Script and style text is not page content, whatever a page's
 			// CSS does to the elements; nor is anything a person cannot see.
 			if (isElement(node, "script") || isElement(node, "style")) return;
-			if (!Element.prototype.checkVisibility.call(node, { visibilityProperty: true })) {
+			// A styled checkbox often hides the input, which still has a state.
+			if (
+				!(markdown && isCheckbox(node)) &&
+				!Element.prototype.checkVisibility.call(node, { visibilityProperty: true })
+			) {
 				contentsStyle = doc.defaultView.getComputedStyle(node);
 				if (contentsStyle.display !== "contents") return;
 			}
@@ -976,6 +984,30 @@ function flattenPreBlocks(root, preText) {
 	}
 }
 
+// Record on each list item the state of its own checkbox, for the converter:
+// markup carries only the initial `checked`, and Readability removes inputs.
+// `root` is a copy of the page's DOM, which keeps the live state. Written into
+// the page like the readers above.
+function markTasks(root) {
+	const top = Reflect.get(Node.prototype, "nodeType", root) === 9 ? root.documentElement : root;
+	const seen = new Set();
+	for (const box of Element.prototype.querySelectorAll.call(top, "input[type=checkbox i]")) {
+		const item = box.closest("li, table");
+		if (item?.localName !== "li" || seen.has(item)) continue;
+		seen.add(item);
+		item.setAttribute("data-trawl-task", box.checked ? "x" : " ");
+	}
+}
+
+// `el` itself, or if it holds a checkbox an inert copy with its tasks marked,
+// so the live page is left as it is.
+function taskCopy(el, markTasks) {
+	if (!Element.prototype.querySelector.call(el, "input[type=checkbox i]")) return el;
+	const copy = document.implementation.createHTMLDocument("").importNode(el, true);
+	markTasks(copy);
+	return copy;
+}
+
 // Every match of `scope`, joined with a newline: Playwright's own getter for a
 // match with no open shadow root below it, the flat tree for one with.
 async function readScope(page, scope, kind) {
@@ -1058,9 +1090,10 @@ function readInPage({ selector, frameNumber, format, parseArticle }, flat) {
 	// The main document's fallback uses Playwright selectors. For a frame
 	// keep the fallback here too, before a navigation can replace the DOM.
 	if (frameNumber !== undefined && !result.article) {
-		result.html = composed(document.body)
-			? flat.read(document.body, { kind: "markdown" }).innerHTML
-			: document.body.innerHTML;
+		const body = composed(document.body)
+			? flat.read(document.body, { kind: "markdown" })
+			: document.body;
+		result.html = flat.withTasks(body).innerHTML;
 	}
 	return result;
 }
@@ -1073,7 +1106,12 @@ function withFlatTree(reader) {
 		`return (arg) => (${reader})(arg, {
 			isComposed: ${openShadowRoots},
 			read: ${readComposed},
-			prepare: (root) => (${flattenPreBlocks})(root, ${preText}),
+			prepare: (root) => {
+				(${flattenPreBlocks})(root, ${preText});
+				(${markTasks})(root);
+			},
+			markTasks: ${markTasks},
+			withTasks: (el) => (${taskCopy})(el, ${markTasks}),
 		});`,
 	)();
 }
@@ -1118,7 +1156,7 @@ function scopedMarkdownParts(elements, flat) {
 	for (const el of elements) {
 		const table = rowTags.has(el.localName) ? el.closest("table") : null;
 		if (!table?.rows) {
-			const scope = composed(el) ? flat.read(el, { kind: "markdown" }) : el;
+			const scope = flat.withTasks(composed(el) ? flat.read(el, { kind: "markdown" }) : el);
 			if (el.localName === "pre") {
 				// The converter needs the <pre> itself to fence it, and the
 				// class of the parent left behind to name its language.
@@ -1155,6 +1193,7 @@ function scopedMarkdownParts(elements, flat) {
 		const selectedRows = flatten
 			? Array.from(copy.rows, (row) => rows.has(rowSources.get(row)))
 			: Array.from(table.rows, (row) => rows.has(row));
+		flat.markTasks(copy);
 		copy.caption?.remove();
 		// Unmatched cells only contribute their positions and spans.
 		Array.from(copy.rows).forEach((row, index) => {

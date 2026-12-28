@@ -319,3 +319,62 @@ test("a <pre> in a one-cell table is fenced: the table is unwrapped", () => {
 test("a <pre> holding only an image keeps the image", () => {
 	assert.equal(md(`<pre><img src="/d.png" alt="diagram"></pre>`), "![diagram](/d.png)");
 });
+
+// Superscripts, subscripts, strikethrough and task checkboxes (#269).
+
+test("superscripts and subscripts keep their own notation, and a footnote its link", () => {
+	const body = md(`<p>10<sup>6</sup> H<sub>2</sub>O 106 <sup><a href="#fn">1</a></sup></p>`);
+	assert.equal(body, "10<sup>6</sup> H<sub>2</sub>O 106 <sup>[1](#fn)</sup>");
+	const doc = domino.createDocument(marked.parse(body));
+	assert.equal(doc.querySelector("sup a")?.getAttribute("href"), "#fn");
+});
+
+test("<del>, <s> and <strike> are struck through", () => {
+	for (const tag of ["del", "s", "strike"]) {
+		assert.equal(md(`<p><${tag}>5</${tag}> 7</p>`), "~~5~~ 7", tag);
+	}
+});
+
+test("struck text stays struck where tildes would not parse", () => {
+	// `~~~5 min~~` at the start of a line would open a code fence.
+	assert.equal(md(`<p><del>~5 min</del></p><p>after</p>`), "<del>~5 min</del>\n\nafter");
+	assert.equal(md(`<p><s>a</s><s>b</s></p>`), "~~a~~<del>b</del>");
+	assert.equal(md(`<p><del><s>once</s></del></p>`), "~~once~~");
+	assert.equal(md(`<del><p>a</p><p>b</p></del>`), "<del>\n\na\n\nb\n\n</del>");
+	assert.equal(md(`<del><pre>x</pre></del>`), "<del>\n\n```\nx\n```\n\n</del>");
+	assert.equal(md(`<p>a<del><img></del>b</p>`), "ab");
+});
+
+test("inline code with a superscript or struck text keeps both", () => {
+	const body = md(`<p><code>x<sup>2</sup> <s>*a*</s> a|b</code></p>`);
+	const code = domino.createDocument(marked.parse(body)).querySelector("code");
+	assert.equal(code.textContent, "x2 *a* a|b");
+	assert.equal(code.querySelector("sup")?.textContent, "2");
+	assert.equal(code.querySelector("del")?.textContent, "*a*");
+});
+
+test("a list item with a checkbox is marked with its state", () => {
+	assert.equal(
+		md(`<ul><li><input type=checkbox checked> Done</li><li><label><input type=CHECKBOX>Open</label></li><li>Plain [x]</li><li>Late <input type=checkbox checked></li></ul>`),
+		"-   [x] Done\n-   [ ] Open\n-   Plain \\[x\\]\n-   [x] Late",
+	);
+	// GFM reads these as task items.
+	const body = md(`<ol><li><input type=checkbox checked> Done</li><li><input type=checkbox> Open</li></ol>`);
+	const boxes = domino.createDocument(marked.parse(body)).querySelectorAll("li input");
+	assert.deepEqual(Array.from(boxes, (box) => box.hasAttribute("checked")), [true, false]);
+});
+
+test("a checkbox marks only the list item that owns it", () => {
+	assert.equal(
+		md(`<ul><li>Parent<ul><li><input type=checkbox> Child</li></ul></li></ul><p><input type=checkbox>loose</p>`),
+		"-   Parent\n    -   [ ] Child\n\nloose",
+	);
+	assert.match(md(`<ul><li><input type=checkbox><ul><li>child</li></ul></li></ul>`), /^- {3}\[ \]\n\s*\n {4}- {3}child$/);
+});
+
+test("the notation survives inside a pipe table", () => {
+	assert.equal(
+		md(`<table><tr><th>A</th><th>B</th></tr><tr><td>10<sup>6</sup> H<sub>2</sub>O <del>5</del> 7</td><td><ul><li><input type=checkbox checked> Task</li><li><input type=checkbox> Task</li></ul></td></tr></table>`),
+		"| A | B |\n| --- | --- |\n| 10<sup>6</sup> H<sub>2</sub>O ~~5~~ 7 | -   [x] Task -   [ ] Task |",
+	);
+});
