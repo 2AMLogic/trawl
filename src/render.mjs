@@ -24,7 +24,7 @@ import {
 	CooldownError,
 	createCooldownStore,
 } from "./cooldown.mjs";
-import { markdownConverter } from "./markdown.mjs";
+import { markdownConverter, preText } from "./markdown.mjs";
 import { createPacer, validateMinInterval } from "./pacing.mjs";
 import {
 	ROBOTS_TIMEOUT_MS,
@@ -927,8 +927,9 @@ function readComposed(el, mode) {
 		}
 		// Narrow the clone to the requested scope so --selector still means
 		// something; skip when the selector already names the root.
+		const scoped = mode.selector ? clone.querySelector(mode.selector) : null;
+		mode.prepare(clone);
 		if (mode.selector) {
-			const scoped = clone.querySelector(mode.selector);
 			if (!scoped) return null;
 			if (scoped !== clone.body && scoped !== clone.documentElement) {
 				clone.body.replaceChildren(scoped);
@@ -951,6 +952,27 @@ function readComposed(el, mode) {
 		return copy.innerText ?? "";
 	} finally {
 		copy.remove();
+	}
+}
+
+// Ready a document clone's code blocks for Readability, which otherwise drops
+// highlighter spans whose class looks like page chrome (`hljs-comment`), turns
+// `<br><br>` into a paragraph and may remove the wrapper that names the
+// language. Each block becomes its text, inside its `<code>` if it has one.
+// Written into the page like the readers above.
+function flattenPreBlocks(root, preText) {
+	for (const pre of root.querySelectorAll("pre")) {
+		// The parent may be a form, whose named controls hide its methods.
+		const parent = pre.parentElement;
+		const wrapper = parent && Element.prototype.getAttribute.call(parent, "class");
+		if (wrapper) pre.setAttribute("data-wrapper-class", wrapper);
+		const text = preText(pre);
+		// A block with no text may hold an image; leave it alone.
+		if (!text.trim()) continue;
+		const code = Array.from(pre.children).find((child) => child.localName === "code");
+		const holder = code ? code.cloneNode(false) : pre;
+		holder.textContent = text;
+		if (code) pre.replaceChildren(holder);
 	}
 }
 
@@ -1011,12 +1033,14 @@ function readInPage({ selector, frameNumber, format, parseArticle }, flat) {
 				const article = flat.read(document.documentElement, {
 					kind: "article",
 					selector: selector ?? null,
+					prepare: flat.prepare,
 				});
 				if (article?.content) result.article = article;
 			} else {
 				// Readability mutates the document it parses.
 				const doc = document.cloneNode(true);
 				const el = selector ? doc.querySelector(selector) : doc.body;
+				flat.prepare(doc);
 				if (el && el !== doc.body && el !== doc.documentElement) {
 					doc.body.replaceChildren(el);
 				}
@@ -1046,7 +1070,11 @@ function readInPage({ selector, frameNumber, format, parseArticle }, flat) {
 // call to install them would let a navigation land in between.
 function withFlatTree(reader) {
 	return new Function(
-		`return (arg) => (${reader})(arg, { isComposed: ${openShadowRoots}, read: ${readComposed} });`,
+		`return (arg) => (${reader})(arg, {
+			isComposed: ${openShadowRoots},
+			read: ${readComposed},
+			prepare: (root) => (${flattenPreBlocks})(root, ${preText}),
+		});`,
 	)();
 }
 
@@ -1091,6 +1119,16 @@ function scopedMarkdownParts(elements, flat) {
 		const table = rowTags.has(el.localName) ? el.closest("table") : null;
 		if (!table?.rows) {
 			const scope = composed(el) ? flat.read(el, { kind: "markdown" }) : el;
+			if (el.localName === "pre") {
+				// The converter needs the <pre> itself to fence it, and the
+				// class of the parent left behind to name its language.
+				const block = detached.importNode(scope, true);
+				const parent = el.parentElement;
+				const wrapper = parent && Element.prototype.getAttribute.call(parent, "class");
+				if (wrapper) block.setAttribute("data-wrapper-class", wrapper);
+				markup.push(block.outerHTML);
+				continue;
+			}
 			markup.push(el.localName === "table" ? scope.outerHTML : scope.innerHTML);
 			continue;
 		}
@@ -1130,9 +1168,13 @@ const SCOPED_MARKDOWN_PARTS = withFlatTree(scopedMarkdownParts);
 
 function toMarkdown({ article, html, text, selectedRows }) {
 	const turndown = markdownConverter(selectedRows);
-	if (!article) return html === undefined ? text : turndown.turndown(html).trim();
+	// The browser serializes a <pre>'s first newline as it is, and parsing the
+	// markup again drops one, so double it to keep a leading blank line.
+	const convert = (markup) =>
+		turndown.turndown(markup.replace(/<pre(\s[^<>]*)?>\n/g, "$&\n")).trim();
+	if (!article) return html === undefined ? text : convert(html);
 
-	const body = turndown.turndown(article.content).trim();
+	const body = convert(article.content);
 	if (!article.title) return body;
 	// Readability strips a heading that duplicates the document title.
 	const heading = `# ${article.title}`;

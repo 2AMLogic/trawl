@@ -261,6 +261,13 @@ and can eat the content on docs sites and single-column apps — pass
 `--no-readability` to convert the page as-is, or use `-f text`, which is never
 filtered.
 
+A `<pre>` block becomes a fenced code block, with or without a `<code>` inside,
+on either path. Its spacing and characters are kept as they are, highlighter
+markup leaves only its text, and `<br>` breaks the line. The fence names the
+language when a class on the block, its `<code>` or its parent does
+(`language-js`, `highlight-source-shell`). A pipe-table cell cannot hold a
+fence, so a block in one is written as inline code on one line.
+
 A table becomes a pipe table with the same rows and columns, on either path,
 and its cells keep their links and inline code:
 
