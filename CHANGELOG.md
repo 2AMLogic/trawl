@@ -89,7 +89,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   download, directly or after a redirect, now fails with one sentence giving
   the content type, the size when the server declares it (left out when it
   does not, never `0` or `undefined`) and the HTTP status when it is an
-  error, plus a `curl` command for an `http(s)` download's own URL; the message
+  error, plus a `curl` command for an `http(s)` download's URL (one with credentials
+  or a query string is never printed; `DownloadError.url` keeps it); the message
   carries no call log and no escape codes. `render()` rejects with the new
   exported `DownloadError`, the CLI exits with the new **exit code 7** with
   nothing on stdout and any `--output` file untouched, and both MCP tools

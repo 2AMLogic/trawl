@@ -12,6 +12,7 @@ import {
 	existsSync,
 	readFileSync,
 	readdirSync,
+	realpathSync,
 	writeFileSync,
 } from "node:fs";
 import { createServer } from "node:http";
@@ -211,7 +212,7 @@ test("an error status is named; a 2xx is not", () => {
 });
 
 test("a download reached through a redirect says so, and names the download's own URL", () => {
-	const url = "https://cdn.test/files/doc.pdf?sig=abc";
+	const url = "https://cdn.test/files/doc.pdf";
 	const err = new DownloadError({
 		url,
 		status: 200,
@@ -257,7 +258,7 @@ test("the message carries no escape code, call log or line break, whatever the s
 
 test("the suggestion fits the URL: globbing off for brackets, no command off http(s)", () => {
 	const tail = (url) => new DownloadError({ url }).message.split("nothing to render. ")[1];
-	for (const url of ["https://x.test/e.csv?filter[year]=2026", "https://x.test/{a}.csv"]) {
+	for (const url of ["https://x.test/e[2026].csv", "https://x.test/{a}.csv"]) {
 		assert.equal(tail(url), `Fetch the file directly instead, for example: \`curl -gLO "${url}"\``);
 	}
 	assert.equal(
@@ -265,6 +266,26 @@ test("the suggestion fits the URL: globbing off for brackets, no command off htt
 		"The file is already on this machine, so open it where it is: file:///tmp/a.pdf",
 	);
 	assert.equal(tail("data:application/zip;base64,UEs="), "Fetch the file directly instead");
+});
+
+test("a URL with credentials or a query stays on err.url, out of the message", () => {
+	const signed = "https://cdn.test/a.csv?sig=synthetic-signature";
+	for (const url of [signed, "https://user:synthetic-password@x.test/a.csv", "not a URL?sig=synthetic-signature"]) {
+		const err = new DownloadError({ url, requestedUrl: url });
+		assert.doesNotMatch(err.message, /synthetic|curl/);
+		assert.match(err.message, /using the URL you requested/);
+		assert.equal(err.url, url);
+	}
+	// A safe requested URL that redirected there is suggested in its place,
+	// without its fragment.
+	const err = new DownloadError({
+		url: signed,
+		requestedUrl: "https://x.test/reports/latest#access_token=synthetic-token",
+		redirected: true,
+	});
+	assert.doesNotMatch(err.message, /synthetic/);
+	assert.ok(err.message.endsWith('`curl -LO "https://x.test/reports/latest"`'), err.message);
+	assert.equal(err.url, signed);
 });
 
 test("with no URL to fetch, the suggestion stays generic", () => {
@@ -383,6 +404,38 @@ test("a download reached through a redirect is reported at the download's URL", 
 		);
 	} finally {
 		await s.close();
+	}
+});
+
+test("a password and a redirect signature stay out of the CLI and MCP diagnostics", opts, async () => {
+	const s = await serve({
+		...pdfRoutes,
+		"/latest": (_req, res) => {
+			res.writeHead(302, { location: "/doc.pdf?sig=synthetic-signature" });
+			res.end();
+		},
+	});
+	const { link, cleanup } = binLink("trawl-dl-secret-");
+	const env = { TRAWL_STATE_DIR: tempDir("trawl-dl-") };
+	const withPassword = `${s.origin.replace("//", "//user:synthetic-password@")}/doc.pdf`;
+	try {
+		for (const url of [`${s.origin}/latest`, withPassword]) {
+			const run = await runBin(link, [url, "--min-interval", "0"], env);
+			assert.equal(run.code, 7, run.stderr);
+			assert.doesNotMatch(run.stderr + run.stdout, /synthetic/);
+			for (const tool of ["fetch_page", "fetch_links"]) {
+				const result = await callTool(tool, { url }, { env: {} });
+				assert.equal(result.isError, true);
+				assert.doesNotMatch(JSON.stringify(result), /synthetic/);
+			}
+		}
+		await assert.rejects(
+			() => render(`${s.origin}/latest`, { stateDir: tempDir("trawl-dl-"), minIntervalMs: 0 }),
+			(err) => err instanceof DownloadError && err.url === `${s.origin}/doc.pdf?sig=synthetic-signature`,
+		);
+	} finally {
+		await s.close();
+		cleanup();
 	}
 });
 
@@ -642,7 +695,7 @@ test("an inline PDF is a download in the headless shell and a page in a full Chr
 	const run = () =>
 		render(`${s.origin}/inline.pdf`, { stateDir: tempDir("trawl-dl-"), minIntervalMs: 0, settle: 0 });
 	try {
-		if (/headless[-_]shell/.test(browserExecutablePath)) {
+		if (/headless[-_]shell/.test(realpathSync(browserExecutablePath))) {
 			await assert.rejects(run, DownloadError);
 		} else {
 			assert.equal((await run()).status, 200);

@@ -398,6 +398,13 @@ $ trawl https://example.com/report.pdf
 trawl: the URL is a download, not a page (application/pdf, 1.2 MB), so there is nothing to render. Fetch the file directly instead, for example: `curl -LO "https://example.com/report.pdf"`
 ```
 
+A URL carrying a username, a password or a query string (a presigned link's
+signature, say) is never repeated in the message, so it does not end up in logs
+or agent transcripts. After a redirect to such a URL the command names the one
+you asked for, if that is safe; otherwise the message says to fetch the URL you
+requested. The library's `DownloadError.url` still holds the download's full
+URL.
+
 The size is left out when the server does not declare it, and an error status
 is named (`HTTP 404, application/octet-stream`). For a `file://` URL no command
 is given: the file is already there to open. No download file is saved — not to
@@ -770,7 +777,8 @@ attachment, a PDF in the headless shell, directly or after a redirect (see
 `status`, `contentType` and `size` in bytes — the last two `null` when the
 server did not declare them) instead of the browser's own "Download is
 starting". The message names the content type, the size when declared, and a
-`curl` command for an `http(s)` file, so an agent can fetch it another way
+`curl` command for an `http(s)` file (never with credentials or a query string
+in it, though `url` keeps them), so an agent can fetch it another way
 instead of retrying; no download file is saved, not with `profileDir` either
 (though that profile's HTTP cache can keep a cacheable body). A `403`, or a
 `401` that rejected the supplied `httpAuth`, is still a `BlockedError` or an
@@ -992,8 +1000,8 @@ truncated with a notice saying so (a link list is cut after the last whole
 link, and the notice counts the links returned); set `TRAWL_MCP_MAX_CHARS` to
 change the budget. A failed fetch comes back as a tool error — the server keeps serving. A
 URL that is a file download (see [Downloads](#downloads)) comes back as a tool
-error too, naming the content type, the size when declared and a `curl`
-command for the file, so the agent can fetch it another way instead of
+error too, naming the content type, the size when declared and how to fetch
+the file, so the agent can fetch it another way instead of
 retrying.
 Tool calls are paced per origin with the default 3000 ms floor and count
 against the same per-origin page budgets (60/rolling hour, 200/rolling day)
