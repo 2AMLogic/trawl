@@ -342,6 +342,27 @@ page load yields both the text on stdout and the PNG on disk. `--full-page`
 captures the whole scroll height instead of just the viewport, and
 `--viewport <WxH>` sets the window size the page is rendered at.
 
+### Downloads
+
+A URL that turns out to be a file — a PDF or CSV by its `Content-Type`,
+anything sent with `Content-Disposition: attachment`, directly or after a
+redirect — cannot be rendered. Instead of the browser's own "Download is
+starting" and a call log, `trawl` says what the file is and how to get it,
+and exits `7` with nothing on stdout and any `--output` file untouched:
+
+```
+$ trawl https://example.com/report.pdf
+trawl: the URL is a download, not a page (application/pdf, 1.2 MB), so there is nothing to render. Fetch the file directly instead, for example: `curl -LO "https://example.com/report.pdf"`
+```
+
+The size is left out when the server does not declare it, and an error status
+is named (`HTTP 404, application/octet-stream`). Nothing is downloaded — not
+to a temporary directory, not to `--profile`. A `403` or a rejected HTTP
+Basic login is still exit `22` or `6`, whatever the body's content type. The
+library rejects with a `DownloadError` (see
+[As a library](#as-a-library)), and an MCP tool call returns the same
+message as a tool error.
+
 Exit codes: `0` success, `22` page returned 4xx/5xx (as `curl --fail`) or
 was blocked — a main-frame 403, or a served-with-200 challenge (above), is
 refused with nothing on stdout and any `--output` file untouched — `3`
@@ -350,7 +371,8 @@ origin is cooling down after a block (403/429/503 or a challenge) and nothing
 was requested (see [Etiquette](#etiquette); `--ignore-cooldown` overrides),
 `5` the origin has exhausted its hourly or daily page budget (see
 `--ignore-budget`), `6` the site rejected the HTTP Basic credentials from
-`--http-auth-file` (nothing on stdout), `1` usage or runtime error
+`--http-auth-file` (nothing on stdout), `7` the URL is a download rather than
+a page (see "Downloads" above), `1` usage or runtime error
 (including an unwritable budget state).
 
 ### Auth walls & signed-in sessions
@@ -695,6 +717,31 @@ username, two empty strings — rejects before any budget, network or browser
 work, and so does a non-`http(s)` URL with one; neither message contains the
 credential.
 
+A URL that is a file download rather than a page — a PDF or CSV, anything
+sent as an attachment, directly or after a redirect (see
+[Downloads](#downloads)) — makes `render()` reject with a `DownloadError`
+(exported; `err.name === "DownloadError"`, with the download's `url`, its
+`status`, `contentType` and `size` in bytes — the last two `null` when the
+server did not declare them) instead of the browser's own "Download is
+starting". The message names the content type, the size when declared, and a
+`curl` command for the file, so an agent can fetch it another way instead of
+retrying; nothing is downloaded, not with `profileDir` either. A `403`, or a
+`401` that rejected the supplied `httpAuth`, is still a `BlockedError` or an
+`AuthRejectedError`:
+
+```js
+import { DownloadError, render } from "@rjwalters/trawl";
+
+try {
+  await render("https://example.com/report.pdf");
+} catch (err) {
+  // err.message: the URL is a download, not a page (application/pdf, 1.2 MB),
+  // so there is nothing to render. Fetch the file directly instead, for
+  // example: `curl -LO "https://example.com/report.pdf"`
+  if (err instanceof DownloadError) fetchTheFileAnotherWay(err.url);
+}
+```
+
 `{ cookies: [...] }` is the library side of `--cookies`: Playwright cookie
 objects (`name`, `value`, `domain`, `path`, `expires`, `httpOnly`, `secure`),
 added to the context before the page loads and passed through unchanged. With
@@ -878,7 +925,11 @@ default — scrolling stays inside the one page load, and the result carries
 `_meta.scrollsPerformed` alongside the text. Results longer than 100,000 characters are
 truncated with a notice saying so (a link list is cut after the last whole
 link, and the notice counts the links returned); set `TRAWL_MCP_MAX_CHARS` to
-change the budget. A failed fetch comes back as a tool error — the server keeps serving.
+change the budget. A failed fetch comes back as a tool error — the server keeps serving. A
+URL that is a file download (see [Downloads](#downloads)) comes back as a tool
+error too, naming the content type, the size when declared and a `curl`
+command for the file, so the agent can fetch it another way instead of
+retrying.
 Tool calls are paced per origin with the default 3000 ms floor and count
 against the same per-origin page budgets (60/rolling hour, 200/rolling day)
 as the CLI and library, shared through the same state directory

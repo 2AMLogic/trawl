@@ -38,6 +38,7 @@ import {
 	BlockedError,
 	BudgetError,
 	CooldownError,
+	DownloadError,
 	FORMATS,
 	WAIT_UNTIL,
 	normalizeClickSteps,
@@ -237,14 +238,21 @@ Past either limit, calls are refused before any request is made —
 robots.txt included — until a slot rolls free (exit code 5).
 --ignore-budget renders anyway; the attempt is still counted.
 
+Downloads: a URL that turns out to be a file — a PDF or CSV by its
+Content-Type, anything sent with Content-Disposition: attachment — cannot
+be rendered. trawl names the content type and the size when the server
+declares it, suggests curl for the file, and downloads nothing (exit
+code 7).
+
 Exit codes: 0 success, 22 page returned 4xx/5xx (as curl --fail) or was
 blocked — a main-frame 403, or a served-with-200 challenge, is refused with
 nothing on stdout and any --output file untouched, 3 page appears to be
 behind a login wall (see --no-auth-check / trawl login), 4 origin is cooling
 down after a block (see --ignore-cooldown), 5 origin used up its page budget
 (see --ignore-budget), 6 the site rejected the HTTP Basic credentials from
---http-auth-file (nothing on stdout), 1 usage or runtime error (including an
-unwritable budget state).
+--http-auth-file (nothing on stdout), 7 the URL is a download rather than a
+page (see Downloads above; nothing on stdout), 1 usage or runtime error
+(including an unwritable budget state).
 `;
 
 const FLAG_ALIASES = {
@@ -1252,6 +1260,9 @@ if (isMainModule()) {
 		// --fail's 22 for the HTTP-level failure, with nothing on stdout.
 		// And a rejected HTTP Basic login is its own code too: the fix is the
 		// credential, not a `trawl login` session (3) or a wait (4, 5).
+		// A download is its own code as well: the URL is a file, not a page, and
+		// the thing to do is fetch it another way — retrying trawl spends the
+		// origin's page budget for the same answer.
 		process.exitCode =
 			err instanceof BlockedError
 				? 22
@@ -1259,10 +1270,12 @@ if (isMainModule()) {
 					? 3
 					: err instanceof AuthRejectedError
 						? 6
-						: err instanceof CooldownError
-							? 4
-							: err instanceof BudgetError
-								? 5
-								: 1;
+						: err instanceof DownloadError
+							? 7
+							: err instanceof CooldownError
+								? 4
+								: err instanceof BudgetError
+									? 5
+									: 1;
 	}
 }
