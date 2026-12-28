@@ -87,7 +87,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   limit. The address is now written as `data:omitted`: an image keeps its alt
   text and title (`![Logo](data:omitted)`) and a link keeps its text. Other
   addresses are unchanged, as is `-f html`. The same applies with and without
-  Readability and to frames read with `--include-frames`.
+  Readability and to frames read with `--include-frames`. An image named
+  directly by `--selector` also keeps its alt text and marker.
+- **`-f markdown` keeps code blocks written with a plain `<pre>` (#268).**
+  Only a `<pre>` whose first child was `<code>` was fenced; any other, which
+  is how many manuals and syntax highlighters write one, came out as prose
+  full of Markdown escapes. Every `<pre>` outside a multi-cell table is now a
+  fenced block with its spacing and characters unchanged, with or without
+  Readability, including one named by `--selector`. Highlighter markup leaves
+  only its text, `<br>` and line-per-`<div>` markup break lines, a block
+  holding backtick fences gets a longer fence, and the language is kept from
+  a `language-*` or `highlight-source-*` class on the block, its `<code>` or
+  its parent. Article extraction no longer drops highlighter spans such as
+  comments from a block with no `<code>`. In a pipe-table cell, which cannot
+  hold a fence, a block is inline code on one line. Buttons and hidden
+  elements inside a block are left out. A `text/plain` page or frame, which a
+  browser shows as a `<pre>`, is now a fenced block too, not escaped prose.
 - **`-f markdown` keeps tables (#254).** Every table became one paragraph per
   cell, so rows and columns could not be recovered. A table is now a pipe
   table with the same rows and columns, on both the Readability and the

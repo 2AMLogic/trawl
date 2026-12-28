@@ -1,16 +1,18 @@
 // HTML to Markdown, for `-f markdown`. Turndown does the conversion; this
-// module pins its options, adds the one thing it lacks: tables, which its
-// defaults reduce to one paragraph per cell (#254), and leaves inline `data:`
-// payloads out of images and links (#270).
+// module pins its options and handles tables (#254), plain `<pre>` code
+// blocks (#268), and inline `data:` addresses in images and links (#270).
 
 import TurndownService from "turndown";
 
 // What is written in place of a `data:` address.
-const DATA_MARKER = "data:omitted";
+export const DATA_MARKER = "data:omitted";
 
 // A `data:` scheme as the browser's URL parser reads it, once tabs and line
-// breaks are dropped: in any letter case, after leading spaces and controls.
-const DATA_SCHEME = /^[\x00-\x20]*data:/i;
+// breaks are dropped, in any letter case after leading spaces and controls.
+// This also runs in the browser, so it cannot close over this module.
+export function isDataUrl(address) {
+	return /^[\x00-\x20]*data:/i.test(address?.replace(/[\t\n\r]/g, "") ?? "");
+}
 
 // The browser caps `colspan` here; Domino reflects whatever the page says.
 const MAX_COLSPAN = 1000;
@@ -35,6 +37,79 @@ function tableRows(table) {
 				(cell) => cell.localName === "td" || cell.localName === "th",
 			),
 		}));
+}
+
+// The text of a `<pre>` as its reader sees it. Highlighter markup leaves only
+// its text, `<br>` is a line break, and so is the edge of a block element (some
+// highlighters wrap each line in a `<div>` with no newline). Buttons and
+// hidden elements are not code. render.mjs also writes this function into the
+// page, so it may not close over this module.
+export function preText(pre) {
+	let text = "";
+	let blockEnded = false;
+	const append = (value) => {
+		if (!value) return;
+		if (blockEnded && !value.startsWith("\n") && !text.endsWith("\n")) text += "\n";
+		blockEnded = false;
+		text += value;
+	};
+	const walk = (node) => {
+		for (const child of Array.from(node.childNodes)) {
+			if (child.nodeType === 3) append(child.nodeValue);
+			if (child.nodeType !== 1) continue;
+			const name = child.localName;
+			const hidden = child.hasAttribute("hidden") ||
+				/(^|;)\s*(display\s*:\s*none|visibility\s*:\s*hidden)/i.test(child.getAttribute("style") ?? "");
+			if (hidden || name === "button" || name === "script" || name === "style") continue;
+			if (name === "br") {
+				append("\n");
+				continue;
+			}
+			const block = name === "div" || name === "p" || name === "li" || name === "tr";
+			if (block && text && !text.endsWith("\n")) text += "\n";
+			walk(child);
+			if (block && text) blockEnded = true;
+		}
+	};
+	walk(pre);
+	return text;
+}
+
+// The language a code block's classes name, or "". The block and its `<code>`
+// come first, then its parent; `data-wrapper-class` is the parent's class,
+// recorded by render.mjs before it moves or rewrites the block. `lang-` is not
+// read from a parent, where it usually names the page's human language.
+function preLanguage(pre) {
+	const code = Array.from(pre.children).find((child) => child.localName === "code");
+	const own = /(?:^|\s)(?:(?:language|lang|highlight-source)-([\w#+.-]+)|highlight-text-([\w#+]+))/;
+	const parent = /(?:^|\s)(?:(?:language|highlight-source)-([\w#+.-]+)|highlight-text-([\w#+]+))/;
+	const sources = [
+		[pre.getAttribute("class"), own],
+		[code?.getAttribute("class"), own],
+		[pre.getAttribute("data-wrapper-class") ?? pre.parentNode.getAttribute?.("class"), parent],
+	];
+	for (const [classes, pattern] of sources) {
+		const match = classes?.match(pattern);
+		if (match) return match[1] ?? match[2];
+	}
+	return "";
+}
+
+// An inline code span holding `text`, delimited by a backtick run it lacks.
+function codeSpan(text) {
+	const runs = new Set(text.match(/`+/g));
+	let delimiter = "`";
+	while (runs.has(delimiter)) delimiter += "`";
+	const space = /^`|^ .*?[^ ].* $|`$/.test(text) ? " " : "";
+	return `${delimiter}${space}${text}${space}${delimiter}`;
+}
+
+// A backtick span preserves backslashes literally. Before a pipe, adding a
+// table escape can leave an even run that GFM readers split. Use inline HTML
+// for this case, encoding punctuation so the code stays literal.
+function htmlCode(text) {
+	const literal = text.replace(/[\p{P}\p{S}]/gu, (c) => `&#${c.codePointAt(0)};`);
+	return `<code>${literal}</code>`;
 }
 
 // A cell's content on one line. A pipe table cell cannot hold a line break
@@ -74,7 +149,7 @@ function tableGrid(rows, converted, selectedRows) {
 			const span = Math.min(cell.colSpan || 1, MAX_COLSPAN);
 			for (let i = 0; i < span; i++) {
 				coveredUntil[line.length] = end;
-				line.push(i === 0 ? cellLine(converted.get(cell)) : "");
+				line.push(i === 0 ? cellLine(converted.get(cell) ?? "") : "");
 			}
 		}
 		// Columns still covered to the right of the last cell.
@@ -108,6 +183,25 @@ function pipeTable(grid, width) {
 	return lines.join("\n");
 }
 
+// Whether a table is one row by one column, and so unwrapped, not drawn.
+function isOneCell(table) {
+	const { width, height } = tableGrid(tableRows(table), new Map());
+	return width === 1 && height === 1;
+}
+
+// Whether `node` ends up inside a pipe-table cell, at any depth. `oneCell`
+// caches each table's shape, so a column of code blocks measures it once.
+function inPipeTable(node, oneCell) {
+	for (let el = node.parentNode; el; el = el.parentNode) {
+		if (el.nodeName !== "TD" && el.nodeName !== "TH") continue;
+		const table = el.closest("table");
+		if (!table) continue;
+		if (!oneCell.has(table)) oneCell.set(table, isOneCell(table));
+		if (!oneCell.get(table)) return true;
+	}
+	return false;
+}
+
 function tableMarkdown(table, converted, selectedRows) {
 	const caption = Array.from(table.children).find((child) => child.localName === "caption");
 	const title = converted.get(caption);
@@ -138,23 +232,45 @@ export function markdownConverter(selectedRows) {
 	]) {
 		turndown.addRule(`${defaultRule}Data`, {
 			filter: (node) => node.nodeName === tag
-				&& DATA_SCHEME.test(node.getAttribute(attribute)?.replace(/[\t\n\r]/g, "") ?? ""),
+				&& isDataUrl(node.getAttribute(attribute)),
 			replacement: (content, node, options) => {
 				node.setAttribute(attribute, DATA_MARKER);
 				return options.rules[defaultRule].replacement(content, node, options);
 			},
 		});
 	}
-	// A backtick span preserves backslashes literally. Before a pipe, adding
-	// a table escape can leave an even run that GFM readers split. Use inline
-	// HTML for this case, encoding punctuation so the code stays literal.
 	turndown.addRule("tableCodeWithBackslashPipe", {
 		filter: (node) => node.nodeName === "CODE" && node.parentNode.nodeName !== "PRE"
 			&& node.textContent.includes("\\|") && node.closest("td, th"),
-		replacement: (_content, node) => {
-			const literal = node.textContent.replace(/[\p{P}\p{S}]/gu, (c) => `&#${c.codePointAt(0)};`);
-			return `<code>${literal}</code>`;
+		replacement: (_content, node) => htmlCode(node.textContent),
+	});
+	// Turndown's own rule fences only a `<pre>` whose first child is `<code>`,
+	// and reads only that child. This one reads the whole block.
+	const oneCell = new WeakMap();
+	turndown.addRule("preBlock", {
+		filter: "pre",
+		replacement: (content, pre) => {
+			const text = preText(pre).replace(/\n$/, "");
+			// No text, but perhaps an image: keep what Turndown made of it.
+			if (!text.trim()) return `\n\n${content}\n\n`;
+			// A pipe-table cell cannot hold a fence, or a line break.
+			if (inPipeTable(pre, oneCell)) {
+				const line = text.replace(/\n/g, " ");
+				return `\n\n${line.includes("\\|") ? htmlCode(line) : codeSpan(line)}\n\n`;
+			}
+			// Longer than any backtick fence in the block, so none closes it.
+			let ticks = 2;
+			for (const [, run] of text.matchAll(/^ {0,3}(`+)/gm)) ticks = Math.max(ticks, run.length);
+			const fence = "`".repeat(ticks + 1);
+			return `\n\n${fence}${preLanguage(pre)}\n${text}\n${fence}\n\n`;
 		},
+	});
+	// Turndown treats a custom element, `<span>` or `<details>` as inline and
+	// trims its content when the text has outer whitespace, which a code block
+	// inside it does. Keep the fence on lines of its own.
+	turndown.addRule("inlineAroundPre", {
+		filter: (node) => !node.isBlock && node.getElementsByTagName("pre").length > 0,
+		replacement: (content) => `\n\n${content}\n\n`,
 	});
 	// Turndown visits children first. Save each replacement before it joins
 	// the cells, so nested tables need only one conversion per descendant.

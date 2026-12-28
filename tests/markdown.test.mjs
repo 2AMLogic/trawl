@@ -222,6 +222,104 @@ test("markup without a table converts exactly as Turndown would", () => {
 	assert.equal(md(page), plain.turndown(page));
 });
 
+// --- code blocks (#268) ----------------------------------------------------
+
+test("a plain <pre> is fenced, with its characters and spacing unchanged", () => {
+	assert.equal(md(`<pre>$ make *all*</pre>`), "```\n$ make *all*\n```");
+	assert.equal(
+		md(`<p>Run:</p><pre>  # one\n\n\t[a] _b_ \\ &lt;c&gt;  |\n</pre><p>Done.</p>`),
+		"Run:\n\n```\n  # one\n\n\t[a] _b_ \\ <c>  |\n```\n\nDone.",
+	);
+	// Only one trailing newline is dropped.
+	assert.equal(md(`<pre>a\n\n</pre>`), "```\na\n\n```");
+});
+
+test("highlighter markup leaves only the text, and <br> breaks the line", () => {
+	assert.equal(
+		md(`<div><pre><span class="k">def</span> <span class="nf">f</span>():<br>    <span>pass</span><br><br>f()</pre></div>`),
+		"```\ndef f():\n    pass\n\nf()\n```",
+	);
+	assert.equal(md(`<pre><code>a<br>b</code></pre>`), "```\na\nb\n```");
+	assert.equal(md(`<pre><span></span><code>a\nb</code></pre>`), "```\na\nb\n```");
+});
+
+test("a highlighter's block per line is a line each, and its buttons are not code", () => {
+	assert.equal(
+		md(`<pre><code><div><span>if x:</span></div><div><span>    </span><span>y()</span></div></code><button>Copy</button></pre>`),
+		"```\nif x:\n    y()\n```",
+	);
+	// A newline already between or inside the blocks is not doubled.
+	assert.equal(
+		md(`<pre><div>a</div>\n<div>b\n</div><div><span></span><br></div><div>c<br></div></pre>`),
+		"```\na\nb\n\nc\n```",
+	);
+	assert.equal(md(`<pre><span hidden>x</span><span style="display: none">y</span>z</pre>`), "```\nz\n```");
+});
+
+test("a block that holds backtick fences gets a longer fence", () => {
+	assert.equal(md("<pre>```js\nx\n```</pre>"), "````\n```js\nx\n```\n````");
+	assert.equal(md("<pre>  `````\ny</pre>"), "``````\n  `````\ny\n``````");
+	// Backticks inside a line close no fence.
+	assert.equal(md("<pre>a ``` b</pre>"), "```\na ``` b\n```");
+});
+
+test("the language is read from the block, its <code> or its parent", () => {
+	for (const [html, language] of [
+		[`<pre class="language-py"><code>x</code></pre>`, "py"],
+		[`<pre class="hl lang-c++"><span>x</span></pre>`, "c++"],
+		[`<pre><code class="hljs language-js">x</code></pre>`, "js"],
+		[`<div class="language-js"><pre>x</pre></div>`, "js"],
+		[`<div class="highlight highlight-source-shell"><pre>x</pre></div>`, "shell"],
+		[`<div class="highlight-text-html-basic"><pre>x</pre></div>`, "html"],
+		[`<div class="language-js"><pre class="language-ts">x</pre></div>`, "ts"],
+		[`<div class="lang-en"><pre>x</pre></div>`, ""],
+		[`<div class="sublanguage-js"><pre class="highlight">x</pre></div>`, ""],
+	]) {
+		assert.equal(md(html), `\`\`\`${language}\nx\n\`\`\``, html);
+	}
+});
+
+test("a <pre> in a list item or blockquote stays a fenced block there", () => {
+	for (const html of [
+		`<ul><li>Run:<pre>a *b*\n\n  c</pre></li></ul>`,
+		`<ol><li><pre><span>a *b*</span>\n\n  c</pre></li></ol>`,
+		`<blockquote><pre>a *b*\n\n  c</pre></blockquote>`,
+	]) {
+		const doc = domino.createDocument(marked.parse(md(html)));
+		assert.equal(doc.querySelector("li pre code, blockquote pre code")?.textContent, "a *b*\n\n  c\n", html);
+	}
+});
+
+test("an inline wrapper does not trim or join the fence of the <pre> inside", () => {
+	for (const tag of ["span", "code-block", "details"]) {
+		assert.equal(
+			md(`<p>Before</p>text <${tag}><pre>    indented\nx\n</pre></${tag}> after`).replace(/ +$/gm, ""),
+			"Before\n\ntext\n\n```\n    indented\nx\n```\n\nafter",
+			tag,
+		);
+	}
+});
+
+test("a <pre> in a pipe-table cell leaves the rows and columns intact", () => {
+	const body = md(`<table><tr><th>Cmd</th><th>Note</th></tr><tr><td><pre><span>a | b</span>\n  c \`d\`</pre></td><td><pre><code>e\\|f<br>g</code></pre></td></tr></table>`);
+	assert.equal(body.split("\n").length, 3);
+	const cells = domino.createDocument(marked.parse(body)).querySelectorAll("tbody td");
+	assert.deepEqual(Array.from(cells, (cell) => cell.querySelector("code")?.textContent), ["a | b   c `d`", "e\\|f g"]);
+	// A one-cell table nested in a pipe table is still flattened into its cell.
+	assert.equal(
+		md(`<table><tr><th>A</th><th>B</th></tr><tr><td><table><tr><td><pre>a\nb</pre></td></tr></table></td><td>c</td></tr></table>`),
+		"| A | B |\n| --- | --- |\n| `a b` | c |",
+	);
+});
+
+test("a <pre> in a one-cell table is fenced: the table is unwrapped", () => {
+	assert.equal(md(`<table><tr><td><pre>a *b*\nc</pre></td></tr></table>`), "```\na *b*\nc\n```");
+});
+
+test("a <pre> holding only an image keeps the image", () => {
+	assert.equal(md(`<pre><img src="/d.png" alt="diagram"></pre>`), "![diagram](/d.png)");
+});
+
 // --- inline data (#270) ------------------------------------------------------
 
 const BASE64 = `data:image/png;base64,${"iVBORw0KGgo".repeat(300)}`;

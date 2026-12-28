@@ -261,9 +261,17 @@ and can eat the content on docs sites and single-column apps — pass
 `--no-readability` to convert the page as-is, or use `-f text`, which is never
 filtered.
 
-An image or link with a `data:` address carries the file itself, so its address
-is written as `data:omitted`, keeping the alt text, title or link text:
-`![Logo](data:omitted)`. Use `-f html` to get the data.
+A `<pre>` block becomes a fenced code block, with or without a `<code>` inside,
+on either path. Its spacing and characters are kept as they are, highlighter
+markup leaves only its text, and `<br>` breaks the line. The fence names the
+language when a class on the block, its `<code>` or its parent does
+(`language-js`, `highlight-source-shell`). A pipe-table cell cannot hold a
+fence, so a block in one is written as inline code on one line.
+
+Markdown replaces an image or link's `data:` address with `data:omitted` and
+keeps the alt text, title or link text. An image named directly by
+`--selector` appears as `![Logo](data:omitted)`. Use `-f html` to get the data
+from the page or from the image's containing element.
 
 A table becomes a pipe table with the same rows and columns, on either path,
 and its cells keep their links and inline code:
