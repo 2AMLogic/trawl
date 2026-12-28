@@ -1135,6 +1135,10 @@ test("the retained-result limit drops the least recently read, and reading on th
 		assert.match(gone.content[1].text, /^\[trawl: reload: .*may differ/);
 		assert.equal(gone._meta.paging.reloaded, true);
 		assert.notEqual(gone._meta.paging.resultId, ids[1].result_id);
+		const restart = /"offset": 0 with "result_id": "([0-9a-f]{16})"/.exec(notice(gone));
+		assert.equal(restart?.[1], gone._meta.paging.resultId);
+		const copy = await readAll(call, { url: "u1", offset: 0, result_id: restart[1] });
+		assert.equal(joined(copy), "R".repeat(25));
 		// The reload is retained in turn, so its own parts cost nothing more.
 		const rest = await call({ url: "u1", ...advertised(gone) });
 		assert.equal(text(rest), "R".repeat(5));
@@ -1143,32 +1147,94 @@ test("the retained-result limit drops the least recently read, and reading on th
 	});
 });
 
-test("the length bound evicts older results, and a result over it is never kept", async () => {
-	const render = changingRender((n, o) => "x".repeat(Number(o.selector)));
-	await withMcp(
-		{ render, env: budget(10), results: createResultStore({ maxChars: 50 }) },
-		async (call) => {
-			const read = async (selector) => call({ url: "u", selector });
-			const a = advertised(await read("30"));
-			const b = advertised(await read("20"));
-			assert.equal((await call({ url: "u", selector: "30", ...a }))._meta.paging.reloaded, false);
-			// 30 + 20 + 25 > 50: the 20, least recently read, goes.
-			await read("25");
-			assert.equal((await call({ url: "u", selector: "20", ...b }))._meta.paging.reloaded, true);
+test("the retention limit includes the final URL and every omitted frame label", async () => {
+	const body = "abcdef";
+	const url = "https://example.com/redirected";
+	const framesOmitted = ["https://example.com/frame", "inline frame 2"];
+	const size = body.length + url.length + framesOmitted.join("").length;
 
-			const huge = await read("51");
-			assert.match(huge.content[1].text, /too large to keep \(over 50 characters\)/);
-			const before = render.calls.length;
-			const more = await call({ url: "u", selector: "51", ...advertised(huge) });
-			assert.equal(render.calls.length, before + 1);
-			assert.equal(more._meta.paging.reloaded, true);
-			assert.match(more.content[1].text, /call again without "offset" and "result_id"/);
-			// A reload from the start is already one copy: no advice to restart.
-			const restart = await call({ url: "u", selector: "51", offset: 0, result_id: more._meta.paging.resultId });
-			assert.match(restart.content[1].text, /^\[trawl: reload: /);
-			assert.doesNotMatch(restart.content[1].text, /consistent copy/);
-		},
-	);
+	for (const maxChars of [body.length, size - 1, size]) {
+		let calls = 0;
+		const render = async () => {
+			calls++;
+			return { body, url, framesOmitted };
+		};
+		const results = createResultStore({ maxChars });
+		await withMcp({ render, env: budget(3), results }, async (call) => {
+			const first = await call({ url });
+			const last = await call({ url, ...advertised(first) });
+			assert.equal(text(last), "def");
+			assert.equal(last._meta.paging.reloaded, maxChars < size);
+			assert.equal(calls, maxChars < size ? 2 : 1);
+		});
+	}
+});
+
+test("evicting a result frees its full size and keeps the more recently read result", async () => {
+	// Each entry costs 26 units (25 body + 1 URL), so exactly two fit.
+	const render = changingRender();
+	const results = createResultStore({ maxChars: 52 });
+	await withMcp({ render, env: budget(10), results }, async (call) => {
+		const a = advertised(await call({ url: "a" }));
+		const b = advertised(await call({ url: "b" }));
+		assert.equal(text(await call({ url: "a", ...a })), "1".repeat(10));
+		const c = advertised(await call({ url: "c" }));
+		assert.equal(text(await call({ url: "a", ...a })), "1".repeat(10));
+		assert.equal(text(await call({ url: "c", ...c })), "3".repeat(10));
+		assert.equal(render.calls.length, 3);
+		assert.equal((await call({ url: "b", ...b }))._meta.paging.reloaded, true);
+		assert.equal(render.calls.length, 4);
+	});
+});
+
+test("a result too large to retain explains how to get a consistent copy", async () => {
+	const render = changingRender((n) => String(n).repeat(12));
+	const results = createResultStore({ maxChars: 10 });
+	await withMcp({ render, env: budget(3), results }, async (call) => {
+		const parts = await readAll(call, { url: "u" });
+		assert.equal(joined(parts), "111222333444");
+		assert.equal(render.calls.length, 4);
+		const invalid = await call({ url: "u", offset: 20, result_id: parts[0]._meta.paging.resultId });
+		assert.equal(invalid.isError, true);
+		for (const message of [...parts.map(notice), text(invalid)]) {
+			assert.match(message, /too large to keep/);
+			assert.match(message, /each part.*(?:render|fetch)/i);
+			assert.match(message, /selector/);
+			assert.match(message, /TRAWL_MCP_MAX_CHARS.*(?:whole|entire|one response)/);
+			assert.doesNotMatch(message, /call again without "offset" and "result_id"/i);
+		}
+	});
+});
+
+test("a failed read with no usable result ID preserves the cached page", async () => {
+	const render = changingRender((n) => n === 1 ? "abc" : "🙂xy");
+	const results = createResultStore({ maxResults: 1 });
+	await withMcp({ render, env: budget(1), results }, async (call) => {
+		const a = advertised(await call({ url: "a" }));
+		for (const args of [{}, { offset: 99, result_id: "0123456789abcdef" }]) {
+			const failed = await call({ url: "b", ...args });
+			assert.equal(failed.isError, true);
+			assert.match(text(failed), /TRAWL_MCP_MAX_CHARS/);
+			assert.equal(text(await call({ url: "a", ...a })), "b");
+		}
+		assert.equal(render.calls.length, 3);
+	});
+});
+
+test("rejected continuations leave the least recently read result first for eviction", async () => {
+	const render = changingRender(() => "ab🙂cd");
+	const results = createResultStore({ maxResults: 2 });
+	await withMcp({ render, env: budget(1), results }, async (call) => {
+		const a = advertised(await call({ url: "a" }));
+		const b = advertised(await call({ url: "b" }));
+		for (const args of [{ selector: "other" }, { offset: 99 }, { offset: 3 }, { offset: 2 }]) {
+			assert.equal((await call({ url: "a", ...a, ...args })).isError, true);
+		}
+		await call({ url: "c" });
+		assert.equal((await call({ url: "b", ...b }))._meta.paging.reloaded, false);
+		assert.equal(render.calls.length, 3);
+		assert.equal((await call({ url: "a", ...a }))._meta.paging.reloaded, true);
+	});
 });
 
 test("invalid continuation inputs are tool errors, before any render", async () => {
@@ -1185,8 +1251,6 @@ test("invalid continuation inputs are tool errors, before any render", async () 
 			[{ result_id: 7 }, /16 hex digits/],
 			[{ ...next, offset: 10 }, /past the end: the content is 10 characters/],
 			[{ ...next, offset: 3 }, /inside a character/],
-			[{ ...next, format: "links" }, /do not apply to format "links"/],
-			[{ format: "links", offset: 4 }, /do not apply to format "links"/],
 		];
 		for (const [args, expected] of cases) {
 			const result = await call({ url, ...args });
@@ -1198,6 +1262,18 @@ test("invalid continuation inputs are tool errors, before any render", async () 
 		const plain = await call({ url, offset: null, result_id: null });
 		assert.equal(text(plain), "ab\u{1F642}");
 		assert.equal(text(await call({ url, offset: 0 })), "ab\u{1F642}");
+	});
+});
+
+test("fetch_page rejects paging arguments on link output before rendering", async () => {
+	const render = changingRender();
+	await withMcp({ render }, async (call) => {
+		for (const paging of [{ offset: 0 }, { offset: 4 }, { result_id: "0123456789abcdef" }]) {
+			const result = await call({ url: "u", format: "links", ...paging });
+			assert.equal(result.isError, true);
+			assert.match(text(result), /do not apply to format "links"/);
+		}
+		assert.equal(render.calls.length, 0);
 	});
 });
 

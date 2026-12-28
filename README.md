@@ -1085,8 +1085,9 @@ says how much there is and how to get more:
 ```
 
 Call again with the same arguments plus those two, and repeat until the notice
-says `this is the final part`. Joining `content[0]` of every part gives the
-extracted content exactly. trawl's own notices are never inside `content[0]`.
+says `this is the final part`. When all parts come from the same render,
+joining their `content[0]` values gives the extracted content exactly.
+trawl's own notices are never inside `content[0]`.
 The same facts are in `_meta.paging`:
 
 - `offset`: where this part starts.
@@ -1105,27 +1106,33 @@ when the server can tell from the arguments or from the result it holds: an
 offset that is not a non-negative integer, or is past the end, or falls inside
 a surrogate pair; a malformed `result_id`; a `result_id` sent with arguments
 other than the ones it came from (so a result read with `http_auth` is only
-returned to a call with the same login); and `offset` or `result_id` with
-`format: "links"`. A budget of 1 cannot hold a two-unit character; reading up
-to one is an error naming `TRAWL_MCP_MAX_CHARS`, not the same offset again.
+returned to a call with the same login); and a paging argument with
+`format: "links"`, even `offset: 0`. If a budget of 1 reaches a two-unit
+character, the tool error tells you to raise `TRAWL_MCP_MAX_CHARS`.
 
-**What is kept.** The server keeps truncated results in memory, for as long as
-it runs: at most 16 of them and 5,000,000 characters of content in total, the
-least recently read dropped first. Nothing is written to disk. A continuation
-of a kept result makes no render and no request, waits on no pacing or
-cooldown, and uses **no page-budget slot**; it is the page as the first read
-saw it, with that read's status, final URL and notices.
+**What is kept.** One server instance keeps at most 16 truncated results in
+memory. Their page content, final URLs and omitted iframe URLs or labels
+share a limit of 5,000,000 UTF-16 code units, with a minimum charge of one
+unit per frame label. Nothing is written to disk. The least recently read
+result goes first when a new one needs room. A failed reload enters the cache
+only if the error gives a usable ID for reading the new page from the start.
+A continuation reads the kept page directly from memory, with the original
+status, final URL and notices. It makes no render or request, waits on no
+pacing or cooldown, and uses **no page-budget slot**.
 
 **When it is no longer kept** — dropped to make room, larger than the whole
 5,000,000-character bound, or from a server that has since restarted — the call
 is an ordinary render: the page budget, pacing, cooldowns and `robots.txt`
 rules apply as to any first read, loopback exemptions included. The reply's
 notice starts `[trawl: reload: …` and `_meta.paging.reloaded` is `true`,
-because the newly rendered content may differ from the parts already read; its
-new `result_id` is the one to continue with. If the new content ends before
-the requested offset, that is a tool error saying how to read it from the
-start. A result too large to keep says so in its first reply: each further
-part of it costs a render.
+because the newly rendered content may differ from the parts already read.
+If the server retains the reload, use its new `result_id` with `offset: 0`
+to read a consistent copy from the start. If the requested offset falls
+outside the new content or inside a surrogate pair, the tool error explains
+how to recover. When a result is too large to retain, each part needs a fresh
+render and the parts can differ. For a single snapshot, narrow the extraction
+with `selector` or raise `TRAWL_MCP_MAX_CHARS` enough to fit the whole page
+in one response.
 
 `fetch_links`, and `fetch_page` with `format: "links"`, are not read in parts.
 

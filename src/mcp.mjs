@@ -79,8 +79,8 @@ export function partEnd(body, offset, limit) {
 
 // The content of truncated results, kept for one server instance so reading on
 // costs no render and returns the same page the first part came from. Bounded
-// in total content length and in count; the least recently read goes first,
-// and a result longer than the whole bound is never kept.
+// in both count and total length of the body and URL metadata. The least
+// recently read result goes first when a new result needs room.
 export const RETAINED_MAX_CHARS = 5_000_000;
 export const RETAINED_MAX_RESULTS = 16;
 
@@ -94,24 +94,27 @@ export function createResultStore({
 	let chars = 0;
 	return {
 		maxChars,
-		get(id) {
-			const entry = held.get(id);
-			if (entry) {
-				held.delete(id);
-				held.set(id, entry);
-			}
-			return entry;
+		peek(id) {
+			return held.get(id);
 		},
-		// False when the result is too large to keep.
-		add(id, entry) {
-			const size = entry.result.body.length;
-			if (size > maxChars) return false;
-			while (held.size > 0 && (held.size >= maxResults || chars + size > maxChars)) {
-				const [oldest, { result }] = held.entries().next().value;
-				chars -= result.body.length;
+		touch(id) {
+			const entry = held.get(id);
+			held.delete(id);
+			held.set(id, entry);
+		},
+		// Keep only what a continuation returns. Apart from the body and
+		// URLs or frame labels, the renderer fields and key have fixed size bounds.
+		add(id, key, { body, url, framesOmitted, waitUntilFallback, status, scrollsPerformed }) {
+			let size = body.length + (url?.length ?? 0);
+			for (const label of framesOmitted ?? []) size += Math.max(1, label.length);
+			if (size > maxChars || maxResults < 1) return false;
+			while (held.size >= maxResults || chars + size > maxChars) {
+				const [oldest, entry] = held.entries().next().value;
+				chars -= entry.size;
 				held.delete(oldest);
 			}
-			held.set(id, entry);
+			const result = { body, url, framesOmitted, waitUntilFallback, status, scrollsPerformed };
+			held.set(id, { key, result, size });
 			chars += size;
 			return true;
 		},
@@ -141,34 +144,82 @@ function offsetProblem(body, offset) {
 	return null;
 }
 
-// How to read a retained result from its start, or a result nothing retains.
-const fromTheStart = (id) =>
-	id
-		? `pass "offset": 0 with "result_id": "${id}"`
-		: 'call again without "offset" and "result_id"';
-
-// The one line that says which part of the content a reply holds and, unless
-// it is the last, exactly how to get the next one.
-function partNotice({ offset, end, total, id, retained, maxRetained }) {
+// Which part the reply holds and, unless it is the last, the exact next call.
+function partDescription(offset, end, total, id) {
 	if (end === total) {
-		return `[trawl: characters ${offset} to ${end} of ${total}: this is the final part.]`;
+		return `characters ${offset} to ${end} of ${total}: this is the final part.`;
 	}
-	const held =
-		offset === 0
-			? `output truncated to ${end} of ${total} characters.`
-			: `characters ${offset} to ${end} of ${total}.`;
-	const next =
-		`To read on, call \`fetch_page\` with the same arguments plus "offset": ${end} ` +
+	const range = offset === 0
+		? `output truncated to ${end} of ${total} characters.`
+		: `characters ${offset} to ${end} of ${total}.`;
+	return `${range} To read on, call \`fetch_page\` with the same arguments plus "offset": ${end} ` +
 		`and "result_id": "${id}" (offsets count UTF-16 code units).`;
-	const tooLarge = retained
-		? ""
-		: ` This result is too large to keep (over ${maxRetained} characters), so reading on fetches the page again.`;
-	const other =
-		offset === 0
-			? " Or raise the budget with TRAWL_MCP_MAX_CHARS, narrow the page with the " +
-				"`selector` argument, or use `fetch_links` to crawl without page bodies."
-			: "";
-	return `[trawl: ${held} ${next}${tooLarge}${other}]`;
+}
+
+function pagePart(result, { offset, resultId, held, results, key, limit }) {
+	const body = result.body ?? "";
+	const total = body.length;
+	if (resultId === undefined && total <= limit) return { text: body, notices: [] };
+
+	const reloaded = resultId !== undefined && !held;
+	const reload = "that result_id is no longer held, so the page was fetched again";
+	const problem = offsetProblem(body, offset);
+	if (problem && !reloaded) throw new Error(problem);
+
+	// If a reload invalidated the offset, offer the new snapshot from its
+	// start. Check that the first part is readable before reserving a slot.
+	const start = problem ? 0 : offset;
+	const end = partEnd(body, start, limit);
+	if (end === start && start < total) {
+		const message = `TRAWL_MCP_MAX_CHARS is ${limit}, too small for the character at offset ${start}, ` +
+			"which takes 2 UTF-16 code units. Set it to at least 2, or narrow the page with the `selector` argument";
+		throw new Error([reloaded && reload, problem, message].filter(Boolean).join(". "));
+	}
+
+	let id = null;
+	let retained = false;
+	if (held) {
+		id = resultId;
+		results.touch(id);
+		retained = true;
+	} else if (total > limit) {
+		id = randomBytes(8).toString("hex");
+		retained = results.add(id, key, result);
+	}
+
+	let advice = "";
+	if (id && !retained) {
+		advice = ` This result is too large to keep within the retention limits (${results.maxChars} UTF-16 code units including URL metadata). ` +
+			"Each part needs a fresh render and may differ. For one consistent copy, narrow the extraction with " +
+			"`selector` or raise TRAWL_MCP_MAX_CHARS to fit the whole page in one response.";
+	} else if (reloaded && offset > 0) {
+		advice = retained
+			? ` For one consistent copy, pass "offset": 0 with "result_id": "${id}".`
+			: ' The new content fits in one response. Call again without "offset" and "result_id" to read from the start.';
+	} else if (offset === 0 && end < total) {
+		advice = " Or raise the budget with TRAWL_MCP_MAX_CHARS, narrow the page with the " +
+			"`selector` argument, or use `fetch_links` to crawl without page bodies.";
+	}
+	if (problem) throw new Error(`${reload}, and in the new content ${problem}.${advice}`);
+
+	const notices = [];
+	if (reloaded) {
+		notices.push(
+			`[trawl: reload: ${reload}. This is newly rendered content and may differ from any part you already have.]`,
+		);
+	}
+	notices.push(`[trawl: ${partDescription(offset, end, total, id)}${advice}]`);
+	return {
+		text: body.slice(offset, end),
+		notices,
+		paging: {
+			offset,
+			nextOffset: end < total ? end : null,
+			totalLength: total,
+			resultId: id,
+			reloaded,
+		},
+	};
 }
 
 // Link output (`fetch_links`, or `fetch_page` with `format: "links"`): a list
@@ -655,7 +706,7 @@ function continuationFor(name, args, format) {
 	) {
 		throw new Error('"result_id" must be one a truncated reply gave (16 hex digits)');
 	}
-	if (format === "links" && (offset > 0 || resultId !== undefined)) {
+	if (format === "links" && (args?.offset != null || resultId !== undefined)) {
 		throw new Error(
 			'"offset" and "result_id" do not apply to format "links": a link list is cut after a whole link, not read in parts',
 		);
@@ -681,7 +732,7 @@ export async function callTool(name, args = {}, deps = {}) {
 		const { offset, resultId } = continuationFor(name, args, options.format);
 		const results = deps.results ?? createResultStore();
 		const key = resultKey(url, options);
-		const held = resultId === undefined ? undefined : results.get(resultId);
+		const held = resultId === undefined ? undefined : results.peek(resultId);
 		if (held && held.key !== key) {
 			throw new Error(
 				'"result_id" is from a call with different arguments: repeat that call\'s arguments, adding only "offset" and "result_id"',
@@ -696,81 +747,9 @@ export async function callTool(name, args = {}, deps = {}) {
 				...options,
 				...(deps.signal && { signal: deps.signal }),
 			}));
-		const reloaded = resultId !== undefined && !held;
-		const body = result.body ?? "";
-
-		// Link output is cut at its records; everything else is page text, read
-		// in parts when it is over the budget.
-		let text;
-		let paging;
-		const pageNotices = [];
-		if (options.format === "links") {
-			text = truncateLinks(body, limit, result.links);
-		} else {
-			const total = body.length;
-			let id = held ? resultId : undefined;
-			let retained = Boolean(held);
-			if (!held && total > limit) {
-				id = randomBytes(8).toString("hex");
-				const { status, url: finalUrl, waitUntilFallback } = result;
-				const { framesOmitted, scrollsPerformed } = result;
-				retained = results.add(id, {
-					key,
-					result: {
-						body,
-						status,
-						url: finalUrl,
-						waitUntilFallback,
-						framesOmitted,
-						scrollsPerformed,
-					},
-				});
-			}
-			const problem = offsetProblem(body, offset);
-			if (problem) {
-				throw new Error(
-					reloaded
-						? `that "result_id" is no longer held, so the page was fetched again, and in the new content ${problem}. To read it, ${fromTheStart(retained && id)}`
-						: problem,
-				);
-			}
-			const end = partEnd(body, offset, limit);
-			if (end === offset && offset < total) {
-				throw new Error(
-					`TRAWL_MCP_MAX_CHARS is ${limit}, too small for the character at offset ${offset}, which takes 2 UTF-16 code units. Set it to at least 2, or narrow the page with the \`selector\` argument`,
-				);
-			}
-			text = body.slice(offset, end);
-			// A first read that fits is the whole page and says nothing more.
-			if (resultId !== undefined || end < total) {
-				if (reloaded) {
-					const restart =
-						offset > 0 ? ` For one consistent copy, ${fromTheStart(retained && id)}.` : "";
-					pageNotices.push(
-						"[trawl: reload: that result_id is no longer held, so the page was " +
-							"fetched again. This is newly rendered content and may differ from " +
-							`any part you already have.${restart}]`,
-					);
-				}
-				pageNotices.push(
-					partNotice({
-						offset,
-						end,
-						total,
-						id,
-						retained,
-						maxRetained: results.maxChars,
-					}),
-				);
-				paging = {
-					offset,
-					nextOffset: end < total ? end : null,
-					totalLength: total,
-					resultId: id ?? null,
-					reloaded,
-				};
-			}
-		}
+		const { text, notices: pageNotices, paging } = options.format === "links"
+			? { text: truncateLinks(result.body ?? "", limit, result.links), notices: [] }
+			: pagePart(result, { offset, resultId, held, results, key, limit });
 		const notices = [
 			...pageNotices,
 			...loadNotices({
