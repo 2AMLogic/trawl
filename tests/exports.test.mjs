@@ -15,6 +15,7 @@ import {
 	CooldownError,
 	CookieParseError,
 	detectChallenge,
+	DownloadError,
 	filterCookies,
 	FORMATS,
 	parseCookies,
@@ -126,6 +127,7 @@ test("the existing exports keep working", () => {
 		BudgetUnavailableError,
 		ClickError,
 		CooldownError,
+		DownloadError,
 		ScrollError,
 	]) {
 		assert.equal(typeof Err, "function");
@@ -135,6 +137,24 @@ test("the existing exports keep working", () => {
 	assert.equal(new BlockedError([], {}).name, "BlockedError");
 	assert.equal(new ClickError("boom", {}).name, "ClickError");
 	assert.equal(new ScrollError("boom", { step: 1, selector: "bottom" }).name, "ScrollError");
+});
+
+test("a download is importable, and apart from a block", () => {
+	const download = new DownloadError({
+		url: "https://x.test/doc.pdf",
+		status: 200,
+		headers: { "content-type": "application/pdf", "content-length": "1234567" },
+	});
+	assert.equal(download.name, "DownloadError");
+	assert.equal(download.url, "https://x.test/doc.pdf");
+	assert.equal(download.status, 200);
+	assert.equal(download.contentType, "application/pdf");
+	assert.equal(download.size, 1234567);
+	assert.match(download.message, /is a download \(application\/pdf, 1\.2 MB\)/);
+	assert.match(download.message, /fetch the file directly/);
+	// `instanceof` across the package boundary: what render() rejects with.
+	assert.ok(download instanceof DownloadError);
+	assert.ok(!(download instanceof BlockedError));
 });
 
 test("a rejected HTTP Basic login is importable and apart from an auth wall", () => {

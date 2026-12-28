@@ -211,6 +211,80 @@ export class BlockedError extends Error {
 	}
 }
 
+// A navigation that Chromium handled as a download (#256). The resolved URL
+// can carry credentials anywhere, including its path. Keep it on the error
+// for library callers and omit it from the message shared by the CLI and MCP.
+export class DownloadError extends Error {
+	constructor({ url, status, headers, redirected } = {}) {
+		const contentType = declaredType(headers?.["content-type"]);
+		const size = declaredBytes(headers?.["content-length"]);
+		const details = [
+			status >= 400 ? `HTTP ${status}` : null,
+			contentType,
+			size === null ? null : formatSize(size),
+			isAttachment(headers?.["content-disposition"]) ? "Content-Disposition: attachment" : null,
+		].filter(Boolean);
+		const description = redirected ? "redirects to a download" : "is a download";
+		const metadata = details.length ? ` (${details.join(", ")})` : "";
+		const advice = /^file:/i.test(url)
+			? "open the local file where it is"
+			: "fetch the file directly from the URL you requested";
+		super(`the URL ${description}${metadata}, so ${advice}.`);
+		this.name = "DownloadError";
+		this.url = url ?? null;
+		this.status = status ?? null;
+		this.contentType = contentType;
+		this.size = size;
+	}
+}
+
+// A media type: two RFC 9110 tokens (lowercased already) around a slash.
+const MEDIA_TYPE = /^[!#$%&'*+.^_`|~0-9a-z-]+\/[!#$%&'*+.^_`|~0-9a-z-]+$/;
+
+// The media type a Content-Type header declares — `text/csv; charset=UTF-8`
+// is `text/csv` — or null without one. The value is the server's text: what
+// is not printable ASCII is dropped first, so no control character or escape
+// code can reach the message, and only a real media type is quoted —
+// anything else is not a type to name.
+function declaredType(value) {
+	if (typeof value !== "string") return null;
+	const type = value
+		.split(";")[0]
+		.trim()
+		.toLowerCase()
+		.replace(/[^\x20-\x7e]/g, "");
+	return type.length <= 100 && MEDIA_TYPE.test(type) ? type : null;
+}
+
+// What a Content-Length header declares, in bytes, or null when the server
+// did not declare a usable one: absent (a chunked body), or not a plain
+// non-negative integer. An unknown size is left out of the message, never
+// shown as 0 or undefined.
+function declaredBytes(value) {
+	if (typeof value !== "string" || !/^\s*\d+\s*$/.test(value)) return null;
+	const bytes = Number(value);
+	return Number.isSafeInteger(bytes) ? bytes : null;
+}
+
+// A byte count the way a person reads it: exact bytes up to 10 KB, then one
+// decimal in binary units, as `ls -lh` prints them.
+function formatSize(bytes) {
+	if (bytes < 10 * 1024) return `${bytes} ${bytes === 1 ? "byte" : "bytes"}`;
+	const units = ["KB", "MB", "GB", "TB"];
+	let value = bytes;
+	let unit = -1;
+	do {
+		value /= 1024;
+		unit += 1;
+	} while (value >= 1024 && unit < units.length - 1);
+	return `${value.toFixed(1).replace(/\.0$/, "")} ${units[unit]}`;
+}
+
+// A `Content-Disposition: attachment` header, the one way a text/html (or
+// any renderable) body is made a download rather than a page.
+const isAttachment = (value) =>
+	typeof value === "string" && /^\s*attachment\b/i.test(value);
+
 // Thrown when a click step cannot run: its selector never became visible,
 // its `waitFor` never appeared, or the click tried to navigate the page away.
 // `step` is 1-based so it matches the order the caller wrote the steps in.
@@ -322,6 +396,15 @@ const CLICK_SETTLE_FLOOR_MS = 250;
 
 const isTimeout = (err) =>
 	err?.name === "TimeoutError" || /Timeout .*exceeded/.test(err?.message ?? "");
+
+// How Playwright reports a navigation that became a download: `page.goto()`
+// rejects with "Download is starting" on every browser it drives (it matches
+// that text itself, in its own agent-facing navigate()). The message comes
+// with a call log in terminal dim codes whenever stdout is a TTY, so it is
+// recognised and never shown: see DownloadError. Only the failure reason, the
+// whole first line, is matched: the call log below it quotes the caller's URL.
+const isDownloadStart = (err) =>
+	/^(?:page\.goto: )?Download is starting(?:\n|$)/.test(err?.message ?? "");
 
 // The context-level navigation guard shared by click and scroll steps: a
 // step that tries to load a different top-level document (a link, a form
@@ -1217,6 +1300,45 @@ export async function render(url, options = {}) {
 		gateAdmit();
 		return start();
 	};
+	// One navigation, with a download reported as what it is. Chromium
+	// answers a navigation that is a file — a PDF or CSV by Content-Type,
+	// anything with `Content-Disposition: attachment` — by starting the
+	// download instead, and goto() rejects with Playwright's bare "Download is
+	// starting" and its call log. The response has arrived by then
+	// (`mainFrameResponse`, kept by onResponse below), so the failure is
+	// described from it. The status checks that follow a successful goto()
+	// apply here first, so a 403, or a 401 that rejected the supplied Basic
+	// credentials, is still a BlockedError / AuthRejectedError whatever the
+	// body's content type — as an HTML denial is, and for the same reason: the
+	// body is a refusal, not a file to fetch. Neither is retried.
+	const navigateTo = async (waitUntil, checkOpts) => {
+		mainFrameResponse = null;
+		try {
+			return await navigate(page, waitUntil, checkOpts);
+		} catch (err) {
+			if (!isDownloadStart(err)) throw err;
+			// A followed redirect's own response says nothing about the file;
+			// when that is all that arrived, the download is described without
+			// details. A 3xx the browser did not follow (a 300 with no
+			// `Location`) is the file's own response and is kept.
+			const last = mainFrameResponse;
+			const file = last && !last.request().redirectedTo() ? last : null;
+			const status = file?.status() ?? null;
+			const at = file?.url() ?? null;
+			if (httpAuth && status === 401 && stateOrigin(at) === origin) {
+				throw new AuthRejectedError({ url: at, origin });
+			}
+			if (status === 403) {
+				throw new BlockedError(["main-frame HTTP 403"], { url: at, status: 403 });
+			}
+			throw new DownloadError({
+				url: at ?? url,
+				status,
+				headers: file?.headers() ?? {},
+				redirected: file !== null && file.request().redirectedFrom() !== null,
+			});
+		}
+	};
 
 	const executablePath = resolveExecutablePath(opts.executablePath, {
 		profileDir: opts.profileDir,
@@ -1228,6 +1350,13 @@ export async function render(url, options = {}) {
 	const contextOptions = {
 		viewport: opts.viewport,
 		userAgent,
+		// Never save a download. trawl renders pages and has no way to hand a
+		// file back, and with Playwright's default a URL that turned out to be
+		// a file was written in full to a temporary directory for the life of
+		// the context before the run failed. Refused, nothing is written
+		// anywhere, and the navigation still fails as a download
+		// (DownloadError, below).
+		acceptDownloads: false,
 		// Readability is injected into the page as an inline <script>, which
 		// a nonce/hash-based `script-src` blocks outright — github.com and
 		// MDN both do this, and the rejection killed the whole render. Scope
@@ -1278,21 +1407,28 @@ export async function render(url, options = {}) {
 	// "nothing went wrong" from "an error is already propagating".
 	let ok = false;
 	let page;
-	// Records every main-frame navigation response's block — a 403/429/503
-	// status (or a 2xx) — as it arrives, before goto() resolves, so a
-	// navigation that then times out waiting for networkidle, or a run that
-	// fails later on, still leaves the cooldown behind. Iframes and
-	// subresources are ignored, and robots.txt is fetched outside the page
-	// (Node fetch, with the jar's cookies on a profile), so neither ever
-	// lands here.
+	// The main frame's latest navigation response is kept here first,
+	// whatever the cooldown store: a navigation that turns out to be a file
+	// download rejects goto() without returning its response, and this is
+	// where the download's content type and size come from (DownloadError).
+	// Then, for the cooldown, every main-frame navigation response's block —
+	// a 403/429/503 status (or a 2xx) — is recorded as it arrives, before
+	// goto() resolves, so a navigation that then times out waiting for
+	// networkidle, or a run that fails later on, still leaves the cooldown
+	// behind. Iframes and subresources are ignored, and robots.txt is fetched
+	// outside the page (Node fetch, with the jar's cookies on a profile), so
+	// neither ever lands here.
 	const seenResponses = new WeakSet();
+	let mainFrameResponse = null;
 	const onResponse = (response) => {
 		try {
-			if (!cooldown || seenResponses.has(response)) return;
-			seenResponses.add(response);
 			const request = response.request();
 			if (!request.isNavigationRequest()) return;
 			if (request.frame() !== page.mainFrame()) return;
+			if (seenResponses.has(response)) return;
+			seenResponses.add(response);
+			mainFrameResponse = response;
+			if (!cooldown) return;
 			const status = response.status();
 			const at = stateOrigin(response.url());
 			if (COOLDOWN_STATUSES.has(status)) {
@@ -1383,12 +1519,12 @@ export async function render(url, options = {}) {
 		let response;
 		let waitUntilFallback = null;
 		try {
-			response = await navigate(page, opts.waitUntil);
+			response = await navigateTo(opts.waitUntil);
 		} catch (err) {
 			if (opts.waitUntil !== "networkidle" || !/Timeout .*exceeded/.test(err.message)) {
 				throw err;
 			}
-			response = await navigate(page, "domcontentloaded", {
+			response = await navigateTo("domcontentloaded", {
 				retrySuppressed: true,
 			});
 			waitUntilFallback = { from: "networkidle", to: "domcontentloaded" };

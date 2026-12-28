@@ -81,6 +81,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A URL that is a download — a CSV, anything sent as an attachment, a PDF in
+  the headless shell — fails with a clear error (#256).** `trawl <pdf-url>` used to fail with the
+  browser's own `page.goto: Download is starting` and a call log in raw
+  terminal colour codes, naming neither the URL nor a way to get the file, so
+  an agent could simply retry and spend the origin's page budget. A
+  download, directly or after a redirect, now fails with one sentence giving
+  the content type, the size when the server declares it (left out when it
+  does not, never `0` or `undefined`) and the HTTP status when it is an
+  error. It suggests fetching the file directly or opening a local file in
+  place. The message omits URLs, including private redirect destinations,
+  and `DownloadError.url` holds the resolved URL. `render()` rejects with the new
+  exported `DownloadError`, the CLI exits with the new **exit code 7** with
+  nothing on stdout and any `--output` file untouched, and both MCP tools
+  return the same message as a tool error. No download file is saved: the
+  browser now refuses downloads outright, where it used to write the file to
+  a temporary directory for the life of the run. The HTTP cache of a
+  `--profile` can still keep a cacheable response body, as for any page. A
+  full Chrome/Chromium opens an inline PDF in its viewer, so that run
+  succeeds. A `403`, or a `401` that
+  rejected the supplied `httpAuth`, is still a `BlockedError` (exit 22) or an
+  `AuthRejectedError` (exit 6) when the denial comes as a download, as it is
+  for an HTML one. Downloads started by `--click` steps and turning a PDF
+  into text are out of scope.
 - **The MCP server stops a render when the call is cancelled or the client
   disconnects (#233).** A cancelled tool call used to run on until it finished
   or timed out, with its browser open and possibly still to request the page.
