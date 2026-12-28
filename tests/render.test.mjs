@@ -15,6 +15,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { inflateSync } from "node:zlib";
 import { chromium, selectors } from "playwright-core";
 import { createBudgetStore } from "../src/budget.mjs";
 import { createCooldownStore } from "../src/cooldown.mjs";
@@ -90,6 +91,59 @@ function pngSize(file) {
 		`expected a non-trivial PNG, got ${buf.length} bytes`,
 	);
 	return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+}
+
+// One pixel of that PNG as [r, g, b], with no image library: the IDAT stream
+// inflated and its per-row filters undone. What Playwright writes is 8-bit
+// RGB or RGBA, non-interlaced.
+function pngPixel(file, x, y) {
+	const buf = readFileSync(file);
+	let width;
+	let height;
+	let bpp;
+	let idat = [];
+	for (let off = 8; off < buf.length; ) {
+		const length = buf.readUInt32BE(off);
+		const type = buf.toString("latin1", off + 4, off + 8);
+		const data = buf.subarray(off + 8, off + 8 + length);
+		if (type === "IHDR") {
+			width = data.readUInt32BE(0);
+			height = data.readUInt32BE(4);
+			assert.equal(data[8], 8, "expected 8 bits per channel");
+			assert.ok(data[9] === 2 || data[9] === 6, "expected an RGB or RGBA PNG");
+			bpp = data[9] === 2 ? 3 : 4;
+		} else if (type === "IDAT") idat.push(data);
+		else if (type === "IEND") break;
+		off += 12 + length;
+	}
+	const stride = width * bpp;
+	const raw = inflateSync(Buffer.concat(idat));
+	const bytes = Buffer.alloc(stride * height);
+	for (let row = 0; row < height; row++) {
+		const filter = raw[row * (stride + 1)];
+		const src = row * (stride + 1) + 1;
+		const dst = row * stride;
+		const up = dst - stride;
+		for (let i = 0; i < stride; i++) {
+			const a = i >= bpp ? bytes[dst + i - bpp] : 0;
+			const b = row > 0 ? bytes[up + i] : 0;
+			const c = row > 0 && i >= bpp ? bytes[up + i - bpp] : 0;
+			let value = raw[src + i];
+			if (filter === 1) value += a;
+			else if (filter === 2) value += b;
+			else if (filter === 3) value += (a + b) >> 1;
+			else if (filter === 4) {
+				const p = a + b - c;
+				const pa = Math.abs(p - a);
+				const pb = Math.abs(p - b);
+				const pc = Math.abs(p - c);
+				value += pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+			} else assert.equal(filter, 0, `unknown PNG row filter ${filter}`);
+			bytes[dst + i] = value & 255;
+		}
+	}
+	const at = y * stride + x * bpp;
+	return [...bytes.subarray(at, at + 3)];
 }
 
 const tmpFile = (name) => sharedTmpFile(name, "trawl-shot-");
@@ -422,6 +476,408 @@ test("still lists links inside open shadow roots for --format links", opts, asyn
 		scoped.body,
 		`${link("shadow-1", "Shadow one")}\n${link("shadow-2", "Shadow two")}`,
 	);
+});
+
+// --- open shadow roots in text, HTML and Markdown (#253) ---
+//
+// `innerText`, `innerHTML` and Readability's document clone all walk the light
+// DOM only, so a page built from web components came out next to empty in
+// every format but `links`. What a person sees is the flat tree, which these
+// pin: shadow content in display order, each `<slot>` showing the nodes
+// assigned to it (its fallback when none are), unassigned light children and
+// closed roots not rendered at all.
+
+// What the component below prints, once each and in this order. Compared as
+// the non-empty lines of the body, so a duplicated or missing line fails
+// while innerText's blank lines between blocks are left to the browser.
+const COMPOSED = [
+	"Shadow intro",
+	"Inner shadow",
+	"Inner light",
+	"Named light",
+	"Slotted light",
+	"Shadow link",
+];
+
+// `<my-card>` holds a nested component, a named slot and a default slot, a
+// hidden node, a `display: none` node and a <style> in its shadow root; its
+// light children are one per slot and one asking for a slot that does not
+// exist, so nobody assigns it. `prose` pads the paragraphs, for Readability
+// to see an article and keep what it is given.
+function componentPage(prose = "") {
+	return `<!doctype html>
+<title>Components</title>
+<nav><a href="/nav">Site navigation</a></nav>
+<h1>Light</h1>
+<section id="wrap">
+<my-card>
+  ${prose ? `<p><a href="/light-link">Slotted light</a> ${prose}</p>` : `<a href="/light-link">Slotted light</a>`}
+  <span slot="named">Named light</span>
+  <span id="orphan" slot="nowhere">Unslotted light</span>
+</my-card>
+</section>
+<div id="veiled" style="display: none"><my-leaf></my-leaf></div>
+<p>After</p>
+<script>
+  class MyLeaf extends HTMLElement {
+    constructor() {
+      super();
+      this.attachShadow({ mode: "open" }).innerHTML = "<p>Leaf shadow</p>";
+    }
+  }
+  customElements.define("my-leaf", MyLeaf);
+  class MyInner extends HTMLElement {
+    constructor() {
+      super();
+      this.attachShadow({ mode: "open" }).innerHTML = '<p>Inner shadow</p><slot></slot>';
+    }
+  }
+  class MyCard extends HTMLElement {
+    constructor() {
+      super();
+      this.attachShadow({ mode: "open" }).innerHTML =
+        '<style>p { color: blue }</style>' +
+        '<p>Shadow intro</p><p>${prose}</p>' +
+        '<my-inner><em>Inner light</em></my-inner>' +
+        '<div><slot name="named"></slot></div>' +
+        '<div><slot></slot></div>' +
+        '<p hidden>Hidden shadow</p>' +
+        '<p style="display: none">Hidden too</p>' +
+        '<p>${prose}</p>' +
+        '<a href="/shadow-link">Shadow link</a>';
+    }
+  }
+  customElements.define("my-inner", MyInner);
+  customElements.define("my-card", MyCard);
+</script>`;
+}
+
+const lines = (body) => body.split("\n").filter((line) => line.trim() !== "");
+const componentsUrl = (prose) => fixtureUrl(componentPage(prose), "components.html");
+
+// Never part of what the component shows.
+const NOT_SHOWN = [
+	"Unslotted light",
+	"Hidden shadow",
+	"Hidden too",
+	"color: blue",
+];
+
+test("text prints open shadow-root content in display order, slots resolved", opts, async () => {
+	const { body } = await render(componentsUrl());
+	assert.deepEqual(lines(body), ["Site navigation", "Light", ...COMPOSED, "After"]);
+	for (const text of NOT_SHOWN) assert.ok(!body.includes(text), text);
+});
+
+test("html includes open shadow-root content in the same order", opts, async () => {
+	const { body } = await render(componentsUrl(), { format: "html" });
+	// Markup is markup: the hidden nodes are in it too, at their place in
+	// the host. Read up to the script, whose source repeats every marker.
+	const markup = body.slice(0, body.indexOf("<script"));
+	let at = markup.indexOf("<my-card>");
+	assert.ok(at > 0, "the host is there");
+	for (const text of [...COMPOSED.slice(0, 5), "Hidden shadow", "Hidden too", "Shadow link"]) {
+		const found = markup.indexOf(text, at);
+		assert.ok(found > at, `${text} should follow the previous content inside the host`);
+		at = found;
+	}
+	assert.ok(markup.indexOf("</my-card>") > at, "the content sits inside the host");
+	assert.ok(markup.includes("<style>p { color: blue }</style>"), "the shadow stylesheet is markup too");
+	assert.ok(!markup.includes("Unslotted light"), "an unassigned light child is not rendered");
+	// Slotted light DOM appears inside the host, once.
+	assert.equal(markup.split("Slotted light").length, 2);
+});
+
+test("markdown includes the same content with Readability and with --no-readability", opts, async () => {
+	const url = componentsUrl(PROSE.repeat(2));
+	const filtered = (await render(url, { format: "markdown" })).body;
+	// Readability ran on the composed page rather than falling back: the
+	// nav is gone, which only Readability does.
+	assert.doesNotMatch(filtered, /Site navigation/);
+	assert.match(filtered, /^# Components$/m);
+
+	const raw = (await render(url, { format: "markdown", readability: false })).body;
+	assert.match(raw, /Site navigation/);
+
+	for (const body of [filtered, raw]) {
+		let at = -1;
+		for (const text of COMPOSED) {
+			const found = body.indexOf(text);
+			assert.ok(found > at, `${text} should follow the previous content`);
+			at = found;
+		}
+		for (const text of NOT_SHOWN) assert.ok(!body.includes(text), text);
+	}
+});
+
+test("--selector reads a component's content once, from outside, at the host and inside it", opts, async () => {
+	const url = componentsUrl();
+	const within = await render(url, { selector: "#wrap" });
+	assert.deepEqual(lines(within.body), COMPOSED);
+
+	const host = await render(url, { selector: "my-card" });
+	assert.deepEqual(lines(host.body), COMPOSED);
+
+	// Playwright's CSS engine matches into open roots; the paragraph sits in
+	// the nested component's shadow root and holds no host of its own.
+	const inner = await render(url, { selector: "my-inner p" });
+	assert.equal(inner.body, "Inner shadow");
+
+	// One match in the light DOM, one in the shadow root, each printed once.
+	const both = await render(url, { selector: "my-card a" });
+	assert.deepEqual(lines(both.body), ["Slotted light", "Shadow link"]);
+
+	// A scope that is not rendered is read as textContent, as innerText
+	// itself falls back to — and its component's content is part of that.
+	for (const selector of ["#veiled", "my-leaf"]) {
+		const hidden = await render(url, { selector });
+		assert.equal(hidden.body, "Leaf shadow", selector);
+	}
+
+	// Markdown scopes the same way, with and without Readability.
+	for (const readability of [true, false]) {
+		const { body } = await render(url, { format: "markdown", selector: "#wrap", readability });
+		for (const text of COMPOSED) {
+			assert.equal(body.split(text).length, 2, `${text} once (readability ${readability})`);
+		}
+		assert.ok(!body.includes("Light") && !body.includes("After"), "nothing outside the scope");
+	}
+});
+
+// No shadow root anywhere: the output is Playwright's own getter, as it was
+// before open shadow roots were read. Pinned byte for byte.
+const PLAIN_BODY = `<nav><a href="/nav">Site navigation</a></nav>
+<article>
+  <h1>Plain heading</h1>
+  <p>${PROSE.repeat(2)}</p>
+  <ul><li>alpha</li><li>beta</li></ul>
+  <p>Inline <b>bold</b> and a <a href="/deep">deep link</a>.</p>
+  <pre><code class="language-js">const answer = 42;</code></pre>
+  <table><tbody><tr><td>r1c1</td><td>r1c2</td></tr><tr><td>r2c1</td><td>r2c2</td></tr></tbody></table>
+  <p>Line one<br>Line two</p>
+  <p hidden="">Hidden paragraph</p>
+  <p style="display: none">Hidden too</p>
+  <p>${PROSE.repeat(2)}</p>
+</article>
+<footer>Footer chrome</footer>
+<script>window.__x = 1;</script>`;
+const PLAIN_PAGE = `<!doctype html>
+<title>Plain Fixture</title>
+<style>h1 { color: red }</style>
+${PLAIN_BODY}`;
+const PLAIN_PROSE = PROSE.repeat(2).trimEnd();
+
+test("a page with no open shadow root is unchanged in text, html and markdown", opts, async () => {
+	const url = fixtureUrl(PLAIN_PAGE, "plain.html");
+	const cases = [
+		[
+			{},
+			`Site navigation\nPlain heading\n\n${PLAIN_PROSE}\n\nalpha\nbeta\n\nInline bold and a deep link.\n\nconst answer = 42;\nr1c1\tr1c2\nr2c1\tr2c2\n\nLine one\nLine two\n\n${PLAIN_PROSE}\n\nFooter chrome`,
+		],
+		[
+			{ selector: "article" },
+			`Plain heading\n\n${PLAIN_PROSE}\n\nalpha\nbeta\n\nInline bold and a deep link.\n\nconst answer = 42;\nr1c1\tr1c2\nr2c1\tr2c2\n\nLine one\nLine two\n\n${PLAIN_PROSE}`,
+		],
+		[{ format: "html" }, PLAIN_BODY],
+		[
+			{ format: "markdown" },
+			`# Plain Fixture\n\n## Plain heading\n\n${PLAIN_PROSE}\n\n-   alpha\n-   beta\n\nInline **bold** and a [deep link](file:///deep).\n\n\`\`\`\nconst answer = 42;\n\`\`\`\n\nr1c1\n\nr1c2\n\nr2c1\n\nr2c2\n\nLine one  \nLine two\n\n${PLAIN_PROSE}`,
+		],
+		[
+			{ format: "markdown", readability: false },
+			`[Site navigation](/nav)\n\n# Plain heading\n\n${PLAIN_PROSE}\n\n-   alpha\n-   beta\n\nInline **bold** and a [deep link](/deep).\n\n\`\`\`js\nconst answer = 42;\n\`\`\`\n\nr1c1\n\nr1c2\n\nr2c1\n\nr2c2\n\nLine one  \nLine two\n\nHidden paragraph\n\nHidden too\n\n${PLAIN_PROSE}\n\nFooter chrome\n\nwindow.\\_\\_x = 1;`,
+		],
+	];
+	for (const [options, expected] of cases) {
+		const { body } = await render(url, options);
+		assert.equal(body, expected, JSON.stringify(options));
+	}
+});
+
+// The component paints: its red box sits at the top-left of the page. Reading
+// the text must not flatten or otherwise disturb what a screenshot in the
+// same run shows.
+const PAINTED = `<!doctype html>
+<title>Painted</title>
+<style>body { margin: 0 }</style>
+<h1>Light</h1>
+<my-box></my-box>
+<script>
+  customElements.define("my-box", class extends HTMLElement {
+    constructor() {
+      super();
+      this.attachShadow({ mode: "open" }).innerHTML =
+        '<div style="position:absolute;left:0;top:0;width:50px;height:50px;background:#f00"></div>' +
+        '<p>Shadow text</p>';
+    }
+  });
+</script>`;
+
+test("a screenshot in the same run still shows the page as rendered", opts, async () => {
+	const shot = tmpFile("shadow.png");
+	const { body } = await render(fixtureUrl(PAINTED, "painted.html"), {
+		screenshot: shot,
+		viewport: { width: 200, height: 120 },
+	});
+	assert.deepEqual(lines(body), ["Light", "Shadow text"]);
+	assert.deepEqual(pngSize(shot), { width: 200, height: 120 });
+	assert.deepEqual(pngPixel(shot, 10, 10), [255, 0, 0], "the shadow box is painted");
+	assert.deepEqual(pngPixel(shot, 150, 10), [255, 255, 255], "and nothing else is");
+});
+
+// The copy text is read from stands a component in as a plain <div>, because
+// `cloneNode` on a custom element runs its constructor — in the page. This
+// one paints a stripe into the page every time it runs, so a run for the
+// copy would show.
+test("reading a component's text runs no constructor again", opts, async () => {
+	const shot = tmpFile("ctors.png");
+	const { body } = await render(
+		fixtureUrl(
+			`<!doctype html>
+<title>Constructors</title>
+<style>body { margin: 0 }</style>
+<my-stripe></my-stripe><my-stripe></my-stripe><my-stripe></my-stripe>
+<script>
+  customElements.define("my-stripe", class extends HTMLElement {
+    constructor() {
+      super();
+      this.attachShadow({ mode: "open" }).innerHTML = "<p>Shadow text</p>";
+      const stripe = document.createElement("div");
+      stripe.style.cssText =
+        "position:fixed;left:0;width:50px;height:10px;background:#f00;top:" +
+        (document.body.querySelectorAll("div").length * 10) + "px";
+      document.body.append(stripe);
+    }
+  });
+</script>`,
+			"ctors.html",
+		),
+		{ screenshot: shot, viewport: { width: 120, height: 100 } },
+	);
+	assert.deepEqual(lines(body), ["Shadow text", "Shadow text", "Shadow text"]);
+	for (const y of [5, 15, 25]) {
+		assert.deepEqual(pngPixel(shot, 10, y), [255, 0, 0], `a stripe at y=${y}`);
+	}
+	assert.deepEqual(pngPixel(shot, 10, 35), [255, 255, 255], "one stripe per element, no more");
+});
+
+// Declarative shadow DOM needs no script, so this page runs under a strict
+// CSP including Trusted Types, which Playwright's own script injection for
+// Readability cannot satisfy: text, HTML and --no-readability Markdown must
+// not depend on any such sink either.
+const DECLARATIVE = `<!doctype html>
+<title>Declarative</title>
+<style>body { margin: 0 }</style>
+<h1>Light</h1>
+<my-card>
+  <template shadowrootmode="open">
+    <style>p { color: blue }</style>
+    <p>Shadow intro</p>
+    <slot></slot>
+    <p>Shadow outro</p>
+  </template>
+  <a href="/light-link">Slotted light</a>
+</my-card>
+<p>After</p>`;
+
+test("extracts a shadow-root page under a strict CSP with Trusted Types", opts, async () => {
+	const s = await serveWithCsp(
+		DECLARATIVE,
+		"default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; " +
+			"require-trusted-types-for 'script'; trusted-types none",
+	);
+	try {
+		const expected = ["Light", "Shadow intro", "Slotted light", "Shadow outro", "After"];
+		const { body } = await render(s.url);
+		assert.deepEqual(lines(body), expected);
+
+		const { body: html } = await render(s.url, { format: "html" });
+		for (const text of expected) assert.ok(html.includes(text), text);
+
+		const raw = await render(s.url, { format: "markdown", readability: false });
+		for (const text of expected) assert.ok(raw.body.includes(text), text);
+
+		// Readability runs behind the CSP bypass scoped to this path.
+		const filtered = await render(s.url, { format: "markdown" });
+		for (const text of expected) assert.ok(filtered.body.includes(text), text);
+	} finally {
+		await s.close();
+	}
+});
+
+// A closed root is not reachable — `shadowRoot` is null and its slots do not
+// report their nodes — so its content is not read. Its host's light DOM is
+// still light DOM: a child slotted into the closed root is on the page.
+test("a closed shadow root is not read", opts, async () => {
+	const url = fixtureUrl(
+		`<!doctype html>
+<title>Closed</title>
+<h1>Light</h1>
+<div id="closed"><span id="light">Closed light</span></div>
+<my-open></my-open>
+<p>After</p>
+<script>
+  document.getElementById("closed").attachShadow({ mode: "closed" }).innerHTML =
+    '<slot></slot><p>Closed shadow</p>';
+  class MyOpen extends HTMLElement {
+    constructor() {
+      super();
+      this.attachShadow({ mode: "open" }).innerHTML = "<p>Open shadow</p>";
+    }
+  }
+  customElements.define("my-open", MyOpen);
+</script>`,
+		"closed.html",
+	);
+	const { body } = await render(url);
+	assert.deepEqual(lines(body), ["Light", "Closed light", "Open shadow", "After"]);
+
+	const { body: html } = await render(url, { format: "html" });
+	assert.ok(html.includes('<div id="closed"><span id="light">Closed light</span></div>'));
+	assert.ok(html.includes("<my-open><p>Open shadow</p></my-open>"));
+
+	const { body: markdown } = await render(url, { format: "markdown", readability: false });
+	assert.ok(!markdown.includes("Closed shadow"), "closed content is not read");
+	assert.ok(markdown.includes("Open shadow"));
+});
+
+// The copy text is read from is inserted into the live page for a moment.
+// It must not start a request the page itself did not: the image and the
+// frame below are served uncacheable, so a second load would show.
+test("reading a component's text starts no extra request", opts, async () => {
+	const pixel = Buffer.from(
+		"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+		"base64",
+	);
+	const uncacheable = (type, body) => (_req, res) => {
+		res.writeHead(200, { "content-type": type, "cache-control": "no-store" });
+		res.end(body);
+	};
+	const s = await serve({
+		"/": `<!doctype html>
+<title>Loads</title>
+<my-card></my-card>
+<script>
+  class MyCard extends HTMLElement {
+    constructor() {
+      super();
+      this.attachShadow({ mode: "open" }).innerHTML =
+        '<img src="/pixel.png" alt="pixel"><iframe src="/frame"></iframe><p>Shadow text</p>';
+    }
+  }
+  customElements.define("my-card", MyCard);
+</script>`,
+		"/pixel.png": uncacheable("image/png", pixel),
+		"/frame": uncacheable("text/html", "<!doctype html><title>frame</title><p>Frame text</p>"),
+	});
+	try {
+		const { body } = await render(`${s.origin}/`);
+		assert.deepEqual(lines(body), ["Shadow text"]);
+		assert.equal(s.count("/pixel.png"), 1, "the copy's image did not load");
+		assert.equal(s.count("/frame"), 1, "the copy's frame did not load");
+	} finally {
+		await s.close();
+	}
 });
 
 test("returns null for screenshot when none was requested", opts, async () => {
@@ -2289,6 +2745,28 @@ test("frame text comes from the rendered document, including SVGs without an HTM
 			assert.deepEqual(read.framesOmitted, []);
 			assert.equal(occurrences(read.body, "Visible label"), 1);
 			assert.doesNotMatch(read.body, /Hidden paragraph|Hidden title/);
+		}
+	} finally {
+		await site.close();
+	}
+});
+
+test("open shadow roots inside a frame are read by every format, and get the frame reported", opts, async () => {
+	const component =
+		'<my-box><template shadowrootmode="open"><p>Shadow frame text.</p><slot></slot></template>' +
+		"<b>Slotted frame text.</b></my-box>";
+	const site = await serve({
+		"/": parentPage(shown("/inner")),
+		"/inner": `<!doctype html><title>Inner</title><body>${component}</body>`,
+	});
+	try {
+		const plain = await render(site.origin);
+		assert.deepEqual(plain.framesOmitted, [`${site.origin}/inner`]);
+		for (const options of [{}, { format: "markdown" }, { format: "markdown", readability: false }]) {
+			const read = await render(site.origin, { ...options, includeFrames: true });
+			assert.deepEqual(read.framesOmitted, []);
+			assert.equal(occurrences(read.body, "Shadow frame text."), 1, read.body);
+			assert.equal(occurrences(read.body, "Slotted frame text."), 1, read.body);
 		}
 	} finally {
 		await site.close();

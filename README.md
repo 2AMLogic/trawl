@@ -261,6 +261,25 @@ and can eat the content on docs sites and single-column apps — pass
 `--no-readability` to convert the page as-is, or use `-f text`, which is never
 filtered.
 
+### Web components (shadow DOM)
+
+Many sites build their pages from web components, which render into *shadow
+roots* that an ordinary DOM read does not see. `trawl` prints what a page
+shows, so `-f text`, `-f html` and `-f markdown` include the content of every
+**open** shadow root in the order it is displayed: a component's shadow
+content takes the place of its host, and each `<slot>` shows the light DOM
+assigned to it (its fallback content when nothing is), so nested components
+work and slotted content appears exactly once, where the slot sits. Inside a
+shadow root, hidden elements and `<script>`/`<style>` text stay out of text
+and Markdown output; `-f html` keeps them as markup, as it does for the rest
+of the page. A **closed** shadow root is not read: its content is not
+reachable, so its host prints with its light DOM only. `--selector` works for
+an element that contains a component, for the host itself and for an element
+inside an open shadow root. `-f links` is unchanged, and so is every page with
+no open shadow root. The CLI, the library and the MCP server all read the
+same content, in the page
+and in any frame read with `--include-frames`.
+
 ### Iframes
 
 `-f text`, `-f markdown` and `-f html` read the page's own document. A page
