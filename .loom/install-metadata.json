@@ -1,6 +1,6 @@
 {
-  "loom_version": "0.20.192",
-  "loom_commit": "cbf5037919a849e02b2e1e29d7490098dc7677c3",
+  "loom_version": "0.20.196",
+  "loom_commit": "4cc1e3610a1b199ec1a01d97df1ab1bcb5782350",
   "install_date": "2026-11-03",
   "loom_source_remote": "https://github.com/2AMLogic/loom.git",
   "installed_files": [
@@ -61,7 +61,6 @@
     ".claude/commands/loom/sweep-backend-detection.md",
     ".claude/commands/loom/sweep-doctor-glm-escalation.md",
     ".claude/commands/loom/sweep-dry-run.md",
-    ".claude/commands/loom/sweep-examples.md",
     ".claude/commands/loom/sweep-execution-model.md",
     ".claude/commands/loom/sweep-mode-c-lifecycle.md",
     ".claude/commands/loom/sweep-reference.md",
@@ -951,7 +950,6 @@
     ".agents/skills/loom-judge/references/judge-fallback.md",
     ".agents/skills/loom-judge/references/judge-merge-conflicts.md",
     ".agents/skills/loom-judge/references/judge-pr-linking.md",
-    ".agents/skills/loom-judge/references/judge-rebase.md",
     ".agents/skills/loom-judge/references/judge-reference.md",
     ".agents/skills/loom-judge/references/judge-review-reconciliation.md",
     ".agents/skills/loom-judge/references/judge-trivial-fixes.md",
@@ -969,7 +967,6 @@
     ".agents/skills/loom-sweep/references/sweep-backend-detection.md",
     ".agents/skills/loom-sweep/references/sweep-doctor-glm-escalation.md",
     ".agents/skills/loom-sweep/references/sweep-dry-run.md",
-    ".agents/skills/loom-sweep/references/sweep-examples.md",
     ".agents/skills/loom-sweep/references/sweep-execution-model-part2.md",
     ".agents/skills/loom-sweep/references/sweep-execution-model.md",
     ".agents/skills/loom-sweep/references/sweep-mode-c-lifecycle.md",
@@ -1006,7 +1003,6 @@
     ".claude/commands/loom/judge-fallback.md",
     ".claude/commands/loom/judge-merge-conflicts.md",
     ".claude/commands/loom/judge-pr-linking.md",
-    ".claude/commands/loom/judge-rebase.md",
     ".claude/commands/loom/judge-review-reconciliation.md",
     ".claude/commands/loom/judge-trivial-fixes.md",
     ".claude/commands/loom/judge-verdicts.md",
@@ -1037,7 +1033,6 @@
     ".loom/roles/judge-fallback.md",
     ".loom/roles/judge-merge-conflicts.md",
     ".loom/roles/judge-pr-linking.md",
-    ".loom/roles/judge-rebase.md",
     ".loom/roles/judge-review-reconciliation.md",
     ".loom/roles/judge-trivial-fixes.md",
     ".loom/roles/judge-verdicts.md",
@@ -1061,7 +1056,6 @@
     ".loom/scripts/tests/test-spawn-sandbox-fallback.sh",
     ".loom/scripts/tests/test-spawn-sandbox.sh",
     ".loom/hooks/roll-pause.sh",
-    ".agents/skills/loom-champion/references/champion-pr-merge-part13.md",
     ".loom/docs/content-creation-budget.md",
     ".loom/scripts/lib/guard-probes.sh",
     ".loom/scripts/tests/test-champion-capped-hold-setup.sh",
@@ -1075,8 +1069,12 @@
     ".loom/scripts/tests/test-sweep-lease-fence-native.sh",
     ".loom/scripts/tests/test-sweep-lease-renew-native.sh",
     ".loom/scripts/tests/test-strict-mode-entry-points.sh",
-    ".loom/scripts/tests/lib/guide-plan-helpers.awk"
+    ".loom/scripts/tests/lib/guide-plan-helpers.awk",
+    ".loom/docs/champion-epic-rationale.md",
+    ".loom/docs/champion-issue-promo-rationale.md",
+    ".loom/docs/champion-pr-merge-rationale.md",
+    ".loom/docs/out-of-band-ac-gate.md"
   ],
-  "last_resync": "2026-12-27",
+  "last_resync": "2026-12-28",
   "requires_daemon": "0.20.189"
 }
