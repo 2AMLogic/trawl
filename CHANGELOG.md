@@ -17,15 +17,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   an iframe with text in it — a visible frame, not a hidden or 1×1 helper,
   not an empty one, and not one outside `--selector` — the CLI now prints
   one line on stderr naming each such frame and how to ask for its text;
-  stdout is unchanged, byte for byte. `render()` returns the URLs as
-  `framesOmitted` on every `text`, `markdown` and `html` result (`[]`
+  stdout is unchanged, byte for byte. `render()` returns the URLs or
+  inline labels as `framesOmitted` on every `text`, `markdown` and `html` result (`[]`
   without any), and MCP `fetch_page` carries the list in
   `_meta.framesOmitted` and the advisory in its notice item, after the page
   text. `--include-frames`, `{ includeFrames: true }` or `include_frames:
   true` reads those frames in for `text` and `markdown`: each frame's text
   follows the page's own, in the order of the page's `<iframe>` elements,
   under a `--- frame: <url> ---` line, and the frames read leave the list
-  and the notice. The frames are the ones the page already loaded, read as
+  and the notice. For `data:` URLs the notice, metadata and heading use a
+  numbered label such as `data: (iframe 1)` that leaves out the document.
+  `--selector` includes frames in open shadow roots inside the selection.
+  The frames are the ones the page already loaded, read as
   they stand: no request is made for a frame beyond the ones the page made
   itself, so pacing, the page budget, `robots.txt` and cooldowns are
   untouched, and a frame that fails to load or vanishes never fails the

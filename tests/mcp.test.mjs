@@ -1308,6 +1308,22 @@ const FRAME_PARENT = (other) => `<!doctype html><title>Outer</title>
 <h1>Outer heading</h1><iframe src="/frame" width="300" height="100"></iframe>
 <p>Between</p><iframe src="${other}/other-frame" width="300" height="100"></iframe><p>After</p>`;
 
+test("fetch_page exposes only the inline frame identifier in its notice and metadata", opts, async () => {
+	const site = await serve({
+		"/": '<p>Parent</p><iframe src="data:text/plain,InsideFrameOnly"></iframe>',
+	});
+	try {
+		const result = await callTool("fetch_page", { url: site.origin });
+		assert.equal(text(result), "Parent");
+		assert.deepEqual(result._meta.framesOmitted, ["data: (iframe 1)"]);
+		assert.ok(notice(result).includes("data: (iframe 1)"));
+		assert.doesNotMatch(JSON.stringify(result), /InsideFrameOnly/);
+		assert.doesNotThrow(() => CallToolResultSchema.strict().parse(result));
+	} finally {
+		await site.close();
+	}
+});
+
 test("against a real page, fetch_page reports the frames it left out, and include_frames reads them in", opts, async () => {
 	const other = await serve({ "/other-frame": "<p>Other origin frame text.</p>" });
 	const site = await serve({

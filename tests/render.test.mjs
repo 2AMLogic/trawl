@@ -15,7 +15,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { selectors } from "playwright-core";
+import { chromium, selectors } from "playwright-core";
 import { createBudgetStore } from "../src/budget.mjs";
 import { createCooldownStore } from "../src/cooldown.mjs";
 import {
@@ -2095,9 +2095,12 @@ test("default: text, markdown and html keep the page's own body and report both 
 			// Only presence and URLs: the order of the <iframe> elements.
 			assert.deepEqual(result.framesOmitted, [f.frameUrl, f.otherUrl], what);
 		}
-		// An explicit false is the default.
-		const off = await render(f.url, { includeFrames: false });
-		assert.deepEqual(off.framesOmitted, [f.frameUrl, f.otherUrl]);
+		// Only the boolean true opts in, even for a truthy string.
+		for (const includeFrames of [false, "false"]) {
+			const off = await render(f.url, { includeFrames });
+			assert.deepEqual(off.framesOmitted, [f.frameUrl, f.otherUrl]);
+			assert.doesNotMatch(off.body, /Frame one text|Other origin frame text/);
+		}
 		// Byte for byte, whitespace included: a scope whose text is blank
 		// comes back exactly as extracted, whatever the flag says.
 		const blank = fixtureUrl(
@@ -2238,6 +2241,83 @@ ${shown("/second-frame")}<p>After</p>`;
 	}
 });
 
+test("a selector scopes iframes across open shadow roots, including a directly selected iframe", opts, async () => {
+	const site = await serve({
+		"/": parentPage(`
+			<section id="article"><span>Article text</span><div id="host"></div></section>
+			${shown("/outside")}
+			<script>
+				const root = document.querySelector("#host").attachShadow({ mode: "open" });
+				root.innerHTML = '<div id="nested"></div>';
+				root.querySelector("#nested").attachShadow({ mode: "open" }).innerHTML =
+					'<iframe id="inside" src="/inside"></iframe>';
+			</script>`),
+		"/inside": "<p>Inside article.</p>",
+		"/outside": "<p>Outside article.</p>",
+	});
+	try {
+		for (const selector of ["#article", "#article, #nested", "#inside"]) {
+			const plain = await render(site.origin, { selector });
+			assert.deepEqual(plain.framesOmitted, [`${site.origin}/inside`], selector);
+		}
+		const read = await render(site.origin, { selector: "#article", includeFrames: true });
+		assert.deepEqual(read.framesOmitted, []);
+		assert.match(read.body, /Article text/);
+		assert.equal(occurrences(read.body, "Inside article."), 1);
+		assert.doesNotMatch(read.body, /Outside article/);
+	} finally {
+		await site.close();
+	}
+});
+
+test("frame text comes from the rendered document, including SVGs without an HTML body", opts, async () => {
+	const svg = (content) => (_req, res) => {
+		res.writeHead(200, { "content-type": "image/svg+xml" });
+		res.end(`<svg xmlns="http://www.w3.org/2000/svg">${content}</svg>`);
+	};
+	const site = await serve({
+		"/": parentPage(["/hidden", "/circle", "/label"].map((src) => shown(src)).join("")),
+		"/hidden": '<body style="display:none"><p>Hidden paragraph.</p></body>',
+		"/circle": svg('<title>Hidden title</title><circle r="20"/>'),
+		"/label": svg('<text x="10" y="30">Visible label</text>'),
+	});
+	try {
+		const plain = await render(site.origin);
+		assert.deepEqual(plain.framesOmitted, [`${site.origin}/label`]);
+		for (const format of ["text", "markdown"]) {
+			const read = await render(site.origin, { format, includeFrames: true });
+			assert.deepEqual(read.framesOmitted, []);
+			assert.equal(occurrences(read.body, "Visible label"), 1);
+			assert.doesNotMatch(read.body, /Hidden paragraph|Hidden title/);
+		}
+	} finally {
+		await site.close();
+	}
+});
+
+test("inline frame identifiers keep data URL payloads out of CLI diagnostics and section headings", opts, async () => {
+	const site = await serve({
+		"/": parentPage(shown("data:text/plain,InsideFrameOnly") + shown("data:text/html,%3Cp%3ESecond%3C/p%3E")),
+	});
+	const { link, cleanup } = binLink("trawl-inline-");
+	try {
+		const plain = await runBin(link, [site.origin]);
+		assert.equal(plain.code, 0, plain.stderr);
+		assert.doesNotMatch(plain.stdout, /InsideFrameOnly|Second/);
+		assert.match(plain.stderr, /\(data: \(iframe 1\), data: \(iframe 2\)\)/);
+		assert.doesNotMatch(plain.stderr, /InsideFrameOnly|Second|%3C/);
+		for (const format of ["text", "markdown"]) {
+			const read = await render(site.origin, { format, includeFrames: true });
+			assert.deepEqual(read.framesOmitted, []);
+			assert.match(read.body, /--- frame: data: \(iframe 1\) ---\nInsideFrameOnly/);
+			assert.match(read.body, /--- frame: data: \(iframe 2\) ---\nSecond/);
+		}
+	} finally {
+		cleanup();
+		await site.close();
+	}
+});
+
 test("reading frames makes no request of its own: default and includeFrames log the same hits", opts, async () => {
 	const f = await frameFixture();
 	try {
@@ -2253,6 +2333,88 @@ test("reading frames makes no request of its own: default and includeFrames log 
 		assert.deepEqual(f.hits(), after(3));
 	} finally {
 		await f.close();
+	}
+});
+
+// Use render's browserType seam to control the transition between Playwright
+// calls on a real child. No timers or guesses about when extraction starts.
+function browserWithChild(url, install) {
+	return {
+		async launch(options) {
+			const browser = await chromium.launch(options);
+			return {
+				close: () => browser.close(),
+				async newContext(options) {
+					const context = await browser.newContext(options);
+					context.on("framenavigated", (frame) => {
+						if (frame.url() === url) install(frame);
+					});
+					return context;
+				},
+			};
+		},
+	};
+}
+
+test("a child detaching during iframe discovery leaves the parent and sibling readable", opts, async () => {
+	const site = await serve({
+		"/": parentPage(shown("/gone") + shown("/sibling")),
+		"/gone": "<p>Gone.</p>",
+		"/sibling": "<p>Still here.</p>",
+	});
+	try {
+		for (const includeFrames of [false, true]) {
+			let detached = false;
+			const browserType = browserWithChild(`${site.origin}/gone`, (frame) => {
+				const locator = frame.locator.bind(frame);
+				frame.locator = (selector) => {
+					const result = locator(selector);
+					if (selector !== "iframe") return result;
+					const discover = result.elementHandles.bind(result);
+					result.elementHandles = async () => {
+						await frame.page().evaluate(() => document.querySelector("iframe").remove());
+						detached = true;
+						return discover();
+					};
+					return result;
+				};
+			});
+			const read = await render(site.origin, { browserType, includeFrames });
+			assert.ok(detached);
+			assert.match(read.body, /Outer heading/);
+			assert.doesNotMatch(read.body, /Gone\./);
+			const sibling = `${site.origin}/sibling`;
+			assert.deepEqual(read.framesOmitted, includeFrames ? [] : [sibling]);
+			if (includeFrames) assert.ok(read.body.includes(`--- frame: ${sibling} ---\nStill here.`));
+		}
+	} finally {
+		await site.close();
+	}
+});
+
+test("frame navigation before extraction pairs the new URL with the new text and Markdown", opts, async () => {
+	const site = await serve({
+		"/": parentPage(shown("/old")),
+		"/old": "<p>Old document.</p>",
+		"/new": "<p>New document.</p>",
+	});
+	try {
+		for (const options of [{}, { format: "markdown" }, { format: "markdown", readability: false }]) {
+			const browserType = browserWithChild(`${site.origin}/old`, (frame) => {
+				const evaluate = frame.evaluate.bind(frame);
+				frame.evaluate = async (...args) => {
+					await frame.goto(`${site.origin}/new`);
+					return evaluate(...args);
+				};
+			});
+			const read = await render(site.origin, { ...options, browserType, includeFrames: true });
+			assert.deepEqual(read.framesOmitted, []);
+			assert.ok(read.body.includes(`--- frame: ${site.origin}/new ---\n`), read.body);
+			assert.match(read.body, /New document\./);
+			assert.doesNotMatch(read.body, /\/old|Old document/);
+		}
+	} finally {
+		await site.close();
 	}
 });
 

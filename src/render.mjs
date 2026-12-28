@@ -681,27 +681,69 @@ function markdownConverter() {
 	});
 }
 
-// Readability's own README documents running it against a live `document`, so
-// hand it the DOM the browser already built (cloned — `parse()` mutates it).
-// Returns null when the page has no article-like content.
-async function readArticle(page, selector) {
-	await page.addScriptTag({ path: READABILITY_PATH });
-	return await page.evaluate((sel) => {
-		const doc = document.cloneNode(true);
-		if (sel) {
-			const el = doc.querySelector(sel);
-			if (!el) return null;
-			// Narrow the clone to the requested scope so --selector still means
-			// something; skip when the selector already names the root.
-			if (el !== doc.body && el !== doc.documentElement) {
-				doc.body.replaceChildren(el);
+// A frame may navigate between Playwright calls. Take its URL, rendered text
+// and any Markdown source in one evaluation of the same live document.
+async function readDocument(page, { selector, frameNumber, format, readability }) {
+	let parseArticle = format === "markdown" && readability !== false;
+	if (parseArticle) {
+		// Even with bypassCSP, injection can fail (e.g. in a sandboxed frame).
+		// In that case use the unfiltered markup.
+		try {
+			await page.addScriptTag({ path: READABILITY_PATH });
+		} catch {
+			parseArticle = false;
+		}
+	}
+
+	return await page.evaluate(({ selector, frameNumber, format, parseArticle }) => {
+		const result = {};
+		if (frameNumber !== undefined) {
+			// A hidden body's own innerText falls back to textContent. Reading
+			// from the rendered root excludes it and doesn't wait for a body.
+			const root = document.documentElement;
+			if (!root || getComputedStyle(root).display === "none") return null;
+			let text = root.innerText;
+			if (root.localName === "svg") {
+				// Standalone SVGs have no innerText. Only rendered text elements
+				// count, not titles, descriptions or shapes.
+				text = Array.from(root.querySelectorAll("text"))
+					.filter((el) =>
+						el.getClientRects().length && getComputedStyle(el).visibility === "visible"
+					)
+					.map((el) => el.textContent)
+					.join("\n");
+			}
+			if (!text?.trim()) return null;
+			// Data URLs contain the document. Send only a label, and for an
+			// omitted frame send only the identifier, across the browser boundary.
+			result.url = document.URL.startsWith("data:") ? `data: (iframe ${frameNumber})` : document.URL;
+			if (format === "text" || (format === "markdown" && !document.body)) result.text = text;
+			if (format !== "markdown" || !document.body) return result;
+		}
+
+		if (parseArticle) {
+			try {
+				// Readability mutates the document it parses.
+				const doc = document.cloneNode(true);
+				const el = selector ? doc.querySelector(selector) : doc.body;
+				if (el && el !== doc.body && el !== doc.documentElement) {
+					doc.body.replaceChildren(el);
+				}
+				if (el) {
+					const article = new Readability(doc).parse();
+					if (article?.content) {
+						result.article = { title: article.title ?? "", content: article.content };
+					}
+				}
+			} catch {
+				// A page Readability cannot parse still has its original markup.
 			}
 		}
-		// `Readability` is a global declared by the script injected above.
-		const article = new Readability(doc).parse();
-		if (!article) return null;
-		return { title: article.title ?? "", content: article.content ?? "" };
-	}, selector ?? null);
+		// The main document's fallback uses Playwright selectors. For a frame
+		// keep the fallback here too, before a navigation can replace the DOM.
+		if (frameNumber !== undefined && !result.article) result.html = document.body.innerHTML;
+		return result;
+	}, { selector, frameNumber, format, parseArticle });
 }
 
 async function scopedHtml(page, scope) {
@@ -714,39 +756,29 @@ async function scopedHtml(page, scope) {
 	return parts.join("\n");
 }
 
-async function extractMarkdown(page, { selector, readability }) {
+function toMarkdown({ article, html, text }) {
 	const turndown = markdownConverter();
+	if (!article) return html === undefined ? text : turndown.turndown(html).trim();
 
+	const body = turndown.turndown(article.content).trim();
+	if (!article.title) return body;
+	// Readability strips a heading that duplicates the document title.
+	const heading = `# ${article.title}`;
+	return body.split("\n", 1)[0] === heading
+		? body
+		: `${heading}\n\n${body}`.trim();
+}
+
+async function extractMarkdown(page, { selector, readability }) {
 	if (readability !== false) {
-		// Belt-and-braces: `render()` sets `bypassCSP` for this path so the
-		// injected <script> survives a nonce/hash-based script-src, but an
-		// injection can still fail for reasons we don't control (a page that
-		// navigates away mid-extraction, a sandboxed frame). Degrade to the
-		// raw-HTML conversion below rather than aborting the whole render —
-		// unfiltered Markdown beats a stack trace.
-		let article = null;
-		try {
-			article = await readArticle(page, selector);
-		} catch {
-			article = null;
-		}
-		if (article?.content) {
-			const body = turndown.turndown(article.content).trim();
-			if (!article.title) return body;
-			// Readability strips the title heading out of `content` when it
-			// duplicates the document title; put it back so the output leads
-			// with a heading.
-			const heading = `# ${article.title}`;
-			return body.split("\n", 1)[0] === heading
-				? body
-				: `${heading}\n\n${body}`.trim();
-		}
+		const result = await readDocument(page, { selector, format: "markdown", readability })
+			.catch(() => null);
+		if (result?.article) return toMarkdown(result);
 	}
 
-	// Either --no-readability, or Readability found nothing article-like and
-	// returned null. Convert the scoped markup verbatim — this is the
-	// no-heuristics path, and it keeps sparse pages from rendering as "".
-	return turndown.turndown(await scopedHtml(page, selector ?? "body")).trim();
+	// Either --no-readability, or Readability found nothing article-like.
+	// Convert the scoped markup verbatim to keep sparse pages from rendering as "".
+	return toMarkdown({ html: await scopedHtml(page, selector ?? "body") });
 }
 
 // One record per link, `href<TAB>text`, returned unjoined: the text keeps
@@ -849,34 +881,32 @@ const FRAME_FORMATS = new Set(["text", "html", "markdown"]);
 // 1×1 iframe measures 1 here, not 5.
 const MIN_FRAME_EDGE_PX = 2;
 
-// How long a frame's <body> may take to appear once the page has been read.
-// A frame still without one — a load that hangs, a document Chromium cannot
-// show as a page — is reported as unread rather than stalling the render on
-// Playwright's own 30s.
-const FRAME_READ_TIMEOUT_MS = 1000;
-
-// The line each frame's section starts with in `text` and `markdown` output:
-// where the frame's text begins, and which frame it is.
-const frameHeading = (url) => `--- frame: ${url} ---`;
-
-// The frames the page shows, in the order of their <iframe> elements, each
-// one loaded already. `root` is the page for the main document, and the
-// frame itself for the iframes nested inside one, which follow their own
-// frame. `scopes` are the elements a `--selector` matched in the main
-// document: an iframe outside every one of them is not part of what the
-// caller asked for. A frame that cannot be looked at — an element detached
-// meanwhile — is passed over, never an error: the page's read is done.
-async function shownFrames(root, scopes = null) {
+// Match the caller's selector as given. Appending a descendant query can
+// change which elements Playwright captures. A detached child ends only
+// its own branch of the traversal.
+async function shownFrames(root, selector) {
+	const scopes = selector ? await root.locator(selector).elementHandles().catch(() => []) : null;
+	const handles = await root.locator("iframe").elementHandles().catch(() => []);
 	const frames = [];
-	for (const handle of await root.locator("iframe").elementHandles()) {
+	for (const handle of handles) {
 		const shown = await handle
 			.evaluate(
-				(el, { scopeList, minEdge }) =>
-					(scopeList === null || scopeList.some((s) => s === el || s.contains(el))) &&
-					getComputedStyle(el).visibility === "visible" &&
-					el.clientWidth >= minEdge &&
-					el.clientHeight >= minEdge,
-				{ scopeList: scopes, minEdge: MIN_FRAME_EDGE_PX },
+				(el, { scopes, minEdge }) => {
+					if (getComputedStyle(el).visibility !== "visible" ||
+						el.clientWidth < minEdge || el.clientHeight < minEdge) return false;
+					if (!scopes) return true;
+					// Walk through each shadow host, as Playwright's iframe query does.
+					// A form control named "parentNode" can mask the DOM property.
+					let node = el;
+					while (node) {
+						if (scopes.includes(node)) return true;
+						node = node instanceof ShadowRoot
+							? node.host
+							: Reflect.get(Node.prototype, "parentNode", node);
+					}
+					return false;
+				},
+				{ scopes, minEdge: MIN_FRAME_EDGE_PX },
 			)
 			.catch(() => false);
 		if (!shown) continue;
@@ -887,42 +917,31 @@ async function shownFrames(root, scopes = null) {
 	return frames;
 }
 
-// One frame's text: `innerText` of its body, which is what the frame shows
-// with hidden content left out. Rejects when the frame has no body within
-// FRAME_READ_TIMEOUT_MS or was detached.
-async function frameText(frame) {
-	return await frame.locator("body").innerText({ timeout: FRAME_READ_TIMEOUT_MS });
-}
-
-// Which frames the result leaves out, and the sections of the ones it
-// carries. A frame with no text of its own — empty, or hidden inside — has
-// nothing to omit and is not reported. Null for a format that never looks.
+// A frame that disappeared or has no rendered text contributes nothing.
 async function readFrames(page, { format, selector, readability, includeFrames }) {
 	if (!FRAME_FORMATS.has(format)) return null;
-	const append = Boolean(includeFrames) && format !== "html";
-	const scopes = selector ? await page.locator(selector).elementHandles() : null;
+	const append = includeFrames === true && format !== "html";
 	const framesOmitted = [];
 	const sections = [];
-	for (const frame of await shownFrames(page, scopes)) {
-		const url = frame.url();
-		// Text first, whatever the format: whether the frame has any is what
-		// makes it worth reporting, and for `text` it is the section itself.
-		const text = await frameText(frame).catch(() => null);
-		if (text === null) {
-			framesOmitted.push(url);
-			continue;
-		}
-		if (text.trim() === "") continue;
+	const frames = await shownFrames(page, selector);
+	for (const [index, frame] of frames.entries()) {
+		const result = await readDocument(frame, {
+			frameNumber: index + 1,
+			format: append ? format : null,
+			readability,
+		}).catch(() => null);
+		if (!result) continue;
 		if (!append) {
-			framesOmitted.push(url);
+			framesOmitted.push(result.url);
 			continue;
 		}
-		const content =
-			format === "text" ? text : await extractMarkdown(frame, { readability }).catch(() => null);
-		// A frame that would not convert is left out and said so; one that
-		// converts to nothing had nothing to add.
-		if (content?.trim()) sections.push(`${frameHeading(url)}\n${content}`);
-		else if (content === null) framesOmitted.push(url);
+		try {
+			const content = format === "text" ? result.text : toMarkdown(result);
+			if (content.trim()) sections.push(`--- frame: ${result.url} ---\n${content}`);
+		} catch {
+			// The frame had text, but its Markdown conversion failed.
+			framesOmitted.push(result.url);
+		}
 	}
 	return { framesOmitted, sections };
 }
@@ -950,7 +969,7 @@ export function framesOmittedNotice(
 	if (!urls?.length) return null;
 	const n = urls.length;
 	const list = ` (${urls.join(", ")})`;
-	if (includeFrames && format !== "html") {
+	if (includeFrames === true && format !== "html") {
 		return `${plural(n, "iframe")} with text could not be read${list}.`;
 	}
 	const how = format === "html" ? `${optIn} with ${textFormats}` : optIn;
@@ -1542,10 +1561,7 @@ export async function render(url, options = {}) {
 			scrollsPerformed: scrollSteps.length,
 			// Only for `format: "links"`: the records `body` was joined from.
 			...(links && { links }),
-			// Only for `text`, `html` and `markdown` (#255): the URLs of the
-			// iframes the page shows whose text is not in `body`, in the order
-			// of their <iframe> elements. Empty without any, and with
-			// `includeFrames` once every such frame has been read in.
+			// URLs or inline labels in iframe order for text, html and markdown.
 			...(frames && { framesOmitted: frames.framesOmitted }),
 		};
 	} catch (err) {

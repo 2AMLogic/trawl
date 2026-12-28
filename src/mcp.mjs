@@ -325,7 +325,7 @@ export const TOOLS = [
 					description:
 						"Also read the text of the page's visible iframes, with format " +
 						'"text" or "markdown": each frame\'s text follows the page\'s own ' +
-						"under a line naming its URL. Defaults to false, where those " +
+						"under its URL or a short label for a data: URL. Defaults to false, where those " +
 						"frames are only listed in _meta.framesOmitted and named in a " +
 						"notice after the page text. Reads frames the page already " +
 						"loaded, and loads nothing extra.",
@@ -571,10 +571,8 @@ export async function callTool(name, args = {}, deps = {}) {
 				status: result.status ?? null,
 				finalUrl: result.url ?? null,
 				waitUntilFallback: result.waitUntilFallback ?? null,
-				// The URLs of the iframes the page shows whose text is not in
-				// the page text (#255). Only the formats that look at frames
-				// report it, so a links result, or a render that has none,
-				// carries no key at all.
+				// Visible iframes with omitted text, identified by URL or inline
+				// label (#255). Only text, markdown and html report this list.
 				...(Array.isArray(result.framesOmitted) && {
 					framesOmitted: result.framesOmitted,
 				}),

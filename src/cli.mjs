@@ -82,10 +82,9 @@ Options:
                                                                (default: text)
       --no-readability     Skip article extraction for -f markdown
       --include-frames     Also read the text of the page's visible iframes
-                            in -f text and -f markdown: each frame's text
-                            follows the page's own, under a line naming its
-                            URL. Without it those frames are only named on
-                            stderr
+                            in -f text and -f markdown. Each frame's text
+                            follows the page's own under its URL or an inline
+                            frame label. By default stderr lists those frames
   -s, --selector <css>     Extract only this element
   -w, --wait-for <css>     Block until this selector appears
       --click <css>        Click the first match after load, before
