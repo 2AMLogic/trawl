@@ -179,6 +179,47 @@ const APP_SHELL = `<!doctype html>
 <title>App shell</title>
 <div id="app"><img src="https://example.com/logo.png" alt="Logo"></div>`;
 
+// A data table Readability keeps: a <th> row marks it as data rather than
+// layout (_markDataTables), and it sits inside the article. The rows between
+// them carry a link, inline code, a pipe, a <br> and a colspan.
+const TABLE_ARTICLE = `<!doctype html>
+<title>Plans and prices</title>
+<nav><a href="https://example.com/nav">Site navigation</a></nav>
+<article>
+  <h1>Plans</h1>
+  <p>${PROSE.repeat(3)}</p>
+  <table id="plans">
+    <caption>Monthly price per seat</caption>
+    <thead><tr><th>Plan</th><th>Price</th><th>Notes</th></tr></thead>
+    <tbody>
+      <tr><td><a href="https://example.com/basic">Basic</a></td><td><code>$5</code></td><td>one | seat</td></tr>
+      <tr><td>Pro</td><td>$12</td><td>two seats<br>per month</td></tr>
+      <tr><td colspan="3">All prices in USD</td></tr>
+    </tbody>
+  </table>
+  <p>${PROSE.repeat(2)}</p>
+</article>
+<footer>Footer chrome</footer>`;
+
+const PLANS_TABLE = [
+	"Monthly price per seat",
+	"",
+	"| Plan | Price | Notes |",
+	"| --- | --- | --- |",
+	"| [Basic](https://example.com/basic) | `$5` | one \\| seat |",
+	"| Pro | $12 | two seats per month |",
+	"| All prices in USD |  |  |",
+].join("\n");
+
+// Tables with no article around them, as the path without Readability sees
+// them: Readability unwraps the one-cell table and drops the headerless one
+// as layout.
+const TABLE_PAGE = `<!doctype html>
+<title>Tables</title>
+<table><tr><td><h2>Wrapped</h2><p>Layout around the page.</p></td></tr></table>
+<table><tr><td>plain</td><td>cells</td></tr><tr><td>1</td><td>2</td></tr></table>
+<table><tr><th>A</th><th>B</th></tr><tr><td rowspan="2">a</td><td>b1</td></tr><tr><td>b2</td></tr></table>`;
+
 const fixtureUrl = (html, name) => sharedFixtureUrl(html, name, "trawl-test-");
 
 function harPath(name = "out.har") {
@@ -644,8 +685,8 @@ test("--selector reads a component's content once, from outside, at the host and
 	}
 });
 
-// No shadow root anywhere: the output is Playwright's own getter, as it was
-// before open shadow roots were read. Pinned byte for byte.
+// Pin ordinary DOM extraction byte for byte, including the Markdown
+// converter's pipe table and fenced code.
 const PLAIN_BODY = `<nav><a href="/nav">Site navigation</a></nav>
 <article>
   <h1>Plain heading</h1>
@@ -667,7 +708,7 @@ const PLAIN_PAGE = `<!doctype html>
 ${PLAIN_BODY}`;
 const PLAIN_PROSE = PROSE.repeat(2).trimEnd();
 
-test("a page with no open shadow root is unchanged in text, html and markdown", opts, async () => {
+test("text, html and markdown read the ordinary DOM on a page with no open shadow root", opts, async () => {
 	const url = fixtureUrl(PLAIN_PAGE, "plain.html");
 	const cases = [
 		[
@@ -681,11 +722,11 @@ test("a page with no open shadow root is unchanged in text, html and markdown", 
 		[{ format: "html" }, PLAIN_BODY],
 		[
 			{ format: "markdown" },
-			`# Plain Fixture\n\n## Plain heading\n\n${PLAIN_PROSE}\n\n-   alpha\n-   beta\n\nInline **bold** and a [deep link](file:///deep).\n\n\`\`\`\nconst answer = 42;\n\`\`\`\n\nr1c1\n\nr1c2\n\nr2c1\n\nr2c2\n\nLine one  \nLine two\n\n${PLAIN_PROSE}`,
+			`# Plain Fixture\n\n## Plain heading\n\n${PLAIN_PROSE}\n\n-   alpha\n-   beta\n\nInline **bold** and a [deep link](file:///deep).\n\n\`\`\`js\nconst answer = 42;\n\`\`\`\n\n|  |  |\n| --- | --- |\n| r1c1 | r1c2 |\n| r2c1 | r2c2 |\n\nLine one  \nLine two\n\n${PLAIN_PROSE}`,
 		],
 		[
 			{ format: "markdown", readability: false },
-			`[Site navigation](/nav)\n\n# Plain heading\n\n${PLAIN_PROSE}\n\n-   alpha\n-   beta\n\nInline **bold** and a [deep link](/deep).\n\n\`\`\`js\nconst answer = 42;\n\`\`\`\n\nr1c1\n\nr1c2\n\nr2c1\n\nr2c2\n\nLine one  \nLine two\n\nHidden paragraph\n\nHidden too\n\n${PLAIN_PROSE}\n\nFooter chrome\n\nwindow.\\_\\_x = 1;`,
+			`[Site navigation](/nav)\n\n# Plain heading\n\n${PLAIN_PROSE}\n\n-   alpha\n-   beta\n\nInline **bold** and a [deep link](/deep).\n\n\`\`\`js\nconst answer = 42;\n\`\`\`\n\n|  |  |\n| --- | --- |\n| r1c1 | r1c2 |\n| r2c1 | r2c2 |\n\nLine one  \nLine two\n\nHidden paragraph\n\nHidden too\n\n${PLAIN_PROSE}\n\nFooter chrome\n\nwindow.\\_\\_x = 1;`,
 		],
 	];
 	for (const [options, expected] of cases) {
@@ -947,8 +988,10 @@ test("preserves document structure for --format markdown", opts, async () => {
 	assert.match(body, /^1\.\s+first step$/m);
 	assert.match(body, /^2\.\s+second step$/m);
 	assert.match(body, /\[Deep link\]\(https:\/\/example\.com\/deep\)/);
-	// Fenced, not the 4-space-indented default Turndown would otherwise emit.
-	assert.match(body, /```\nconst answer = 42;\n```/);
+	// Fenced, not the 4-space-indented default Turndown would otherwise emit,
+	// with the language tag Readability would otherwise strip with the rest
+	// of the class attributes.
+	assert.match(body, /```js\nconst answer = 42;\n```/);
 	assert.doesNotMatch(body, /^ {4}const answer = 42;$/m);
 	// Readability's whole job: the nav/footer chrome is gone.
 	assert.doesNotMatch(body, /Site navigation/);
@@ -973,8 +1016,7 @@ test("skips Readability when readability: false", opts, async () => {
 	assert.notEqual(raw.body, filtered.body);
 	assert.match(raw.body, /Site navigation/);
 	assert.match(raw.body, /Footer chrome/);
-	// Untouched markup also keeps the language hint Readability strips with
-	// the rest of the class attributes.
+	// Fenced, with the language tag the markup carries.
 	assert.match(raw.body, /```js\nconst answer = 42;\n```/);
 });
 
@@ -984,6 +1026,286 @@ test("still returns markdown when there is no article", opts, async () => {
 	});
 	assert.notEqual(body, "");
 	assert.match(body, /!\[Logo\]\(https:\/\/example\.com\/logo\.png\)/);
+});
+
+test("keeps a table as a pipe table for --format markdown", opts, async () => {
+	const { body } = await render(fixtureUrl(TABLE_ARTICLE, "plans.html"), {
+		format: "markdown",
+	});
+
+	assert.ok(body.includes(PLANS_TABLE), body);
+	// Readability ran, and the table came through it.
+	assert.match(body, /^# Plans and prices$/m);
+	assert.doesNotMatch(body, /Site navigation/);
+	assert.doesNotMatch(body, /Footer chrome/);
+});
+
+test("keeps a table as a pipe table without Readability", opts, async () => {
+	const { body } = await render(fixtureUrl(TABLE_ARTICLE, "plans.html"), {
+		format: "markdown",
+		readability: false,
+	});
+
+	assert.ok(body.includes(PLANS_TABLE), body);
+	assert.match(body, /Site navigation/);
+});
+
+test("converts a table named by --selector without Readability", opts, async () => {
+	const url = fixtureUrl(TABLE_ARTICLE, "plans.html");
+
+	// The whole table, caption included.
+	const table = await render(url, {
+		format: "markdown",
+		readability: false,
+		selector: "table",
+	});
+	assert.equal(table.body, PLANS_TABLE);
+
+	// Without a <thead>, the rows get the empty header row Markdown needs.
+	const tbody = await render(url, {
+		format: "markdown",
+		readability: false,
+		selector: "tbody",
+	});
+	assert.equal(
+		tbody.body,
+		[
+			"|  |  |  |",
+			"| --- | --- | --- |",
+			"| [Basic](https://example.com/basic) | `$5` | one \\| seat |",
+			"| Pro | $12 | two seats per month |",
+			"| All prices in USD |  |  |",
+		].join("\n"),
+	);
+
+	// Rows selected together stay one table.
+	const rows = await render(url, {
+		format: "markdown",
+		readability: false,
+		selector: "tr",
+	});
+	assert.equal(
+		rows.body,
+		[
+			"| Plan | Price | Notes |",
+			"| --- | --- | --- |",
+			"| [Basic](https://example.com/basic) | `$5` | one \\| seat |",
+			"| Pro | $12 | two seats per month |",
+			"| All prices in USD |  |  |",
+		].join("\n"),
+	);
+});
+
+test("scoped Markdown keeps visible text in display: contents wrappers inside a shadow root", opts, async () => {
+	const url = fixtureUrl(`<!doctype html>
+		<plan-card><template shadowrootmode="open">
+			<style>.contents { display: contents }</style>
+			<p id="note">Basic <span class="contents">includes <em>setup</em><b hidden>extra</b></span>.</p>
+			<table><tr><th>Plan</th><th>Price</th></tr>
+				<tr class="price"><td>Basic</td><td><span class="contents" style="visibility:hidden">old price<code style="visibility:visible"><slot>fallback</slot></code></span></td></tr>
+			</table>
+		</template>$5</plan-card>`, "boxless-shadow.html");
+	const raw = { format: "markdown", readability: false };
+	const note = await render(url, { ...raw, selector: "#note" });
+	assert.equal(note.body, "Basic includes _setup_.");
+	const price = await render(url, { ...raw, selector: "tr.price" });
+	assert.equal(price.body, "|  |  |\n| --- | --- |\n| Basic | `$5` |");
+});
+
+test("a shadow table keeps slotted cells and row spans in Markdown", opts, async () => {
+	const url = fixtureUrl(`<!doctype html>
+		<title>Plan prices</title><nav>Site navigation</nav>
+		<article><h1>Plan prices</h1><p>${PROSE.repeat(3)}</p>
+		<plan-prices>
+			<template shadowrootmode="open">
+				<table><thead><tr><th>Plan</th><th>Price</th></tr></thead>
+				<tbody>
+					<tr hidden><td>Hidden</td><td>$8</td></tr>
+					<tr><td rowspan="2">Basic</td><td>$5</td></tr>
+					<tr class="sale"><td><slot name="price">Fallback</slot></td></tr>
+				</tbody></table>
+				<pre><code class="language-js">const sale = 4;</code></pre>
+			</template>
+			<code slot="price">$4</code>
+		</plan-prices>
+		<p>${PROSE.repeat(2)}</p></article>`, "shadow-table.html");
+	const header = "| Plan | Price |\n| --- | --- |";
+	const sale = "|  | `$4` |";
+	const fullTable = [header, "| Basic | $5 |", sale].join("\n");
+
+	for (const readability of [true, false]) {
+		const { body } = await render(url, { format: "markdown", readability });
+		assert.ok(body.includes(fullTable), body);
+		assert.ok(body.includes("```js\nconst sale = 4;\n```"), body);
+		if (readability) assert.doesNotMatch(body, /Site navigation/);
+	}
+
+	const raw = { format: "markdown", readability: false };
+	assert.equal((await render(url, { ...raw, selector: "table" })).body, fullTable);
+	const selected = await render(url, { ...raw, selector: "thead, tr.sale" });
+	assert.equal(selected.body, [header, sale].join("\n"));
+});
+
+test("selected rows and sections keep each table's headers and row groups", opts, async () => {
+	const url = fixtureUrl(`<!doctype html>
+		<table id="staff">
+			<thead><tr><td>Team</td><td>Person</td></tr></thead>
+			<tbody><tr><td rowspan="0">Blue</td><td>Al</td></tr><tr><td>Bo</td></tr></tbody>
+			<tbody><tr><td>Red</td><td>Cy</td></tr></tbody>
+		</table>
+		<table id="prices">
+			<thead><tr><th>Plan</th><th>Price</th></tr></thead>
+			<tbody><tr><td>Starter</td><td>$12</td></tr></tbody>
+		</table>`, "staff-and-prices.html");
+	const expected = [
+		"| Team | Person |",
+		"| --- | --- |",
+		"| Blue | Al |",
+		"|  | Bo |",
+		"| Red | Cy |",
+		"",
+		"| Plan | Price |",
+		"| --- | --- |",
+		"| Starter | $12 |",
+	].join("\n");
+	for (const selector of ["#staff tr, #prices tr", "thead, tbody"]) {
+		const { body } = await render(url, { format: "markdown", readability: false, selector });
+		assert.equal(body, expected, selector);
+	}
+});
+
+test("counts a row fully covered by a rowspan, with and without Readability", opts, async () => {
+	const url = fixtureUrl(`<!doctype html>
+		<title>Rota</title>
+		<article><h1>Rota</h1><p>${PROSE.repeat(3)}</p>
+		<table><thead><tr><th>Team</th><th>Person</th></tr></thead>
+		<tbody><tr><td colspan="2" rowspan="2">Holiday</td></tr><tr></tr>
+		<tr><td>Red</td><td>Bo</td></tr></tbody></table>
+		<p>${PROSE.repeat(2)}</p></article>`, "rota.html");
+	const expected = "| Team | Person |\n| --- | --- |\n| Holiday |  |\n|  |  |\n| Red | Bo |";
+	for (const readability of [true, false]) {
+		const { body } = await render(url, { format: "markdown", readability });
+		assert.ok(body.includes(expected), body);
+	}
+});
+
+test("selected rows keep their columns when the row starting a span is left out", opts, async () => {
+	const url = fixtureUrl(`<!doctype html>
+		<table id="prices">
+			<thead><tr><th>Plan</th><th>Price</th><th>Term</th></tr></thead>
+			<tbody>
+				<tr><td rowspan="2">Basic</td><td>$5</td><td rowspan="2">yearly</td></tr>
+				<tr class="sale"><td>$4</td></tr>
+			</tbody>
+		</table>`, "sale.html");
+	const { body } = await render(url, {
+		format: "markdown",
+		readability: false,
+		selector: "#prices thead, tr.sale",
+	});
+	assert.equal(body, "| Plan | Price | Term |\n| --- | --- | --- |\n|  | $4 |  |");
+
+	// Alone, the row still has the columns on both sides of its cell.
+	const alone = await render(url, { format: "markdown", readability: false, selector: "tr.sale" });
+	assert.equal(alone.body, "|  |  |  |\n| --- | --- | --- |\n|  | $4 |  |");
+});
+
+test("a single selected row keeps its trailing column and the source table width", opts, async () => {
+	const url = fixtureUrl(`<!doctype html>
+		<table>
+			<thead><tr><th>City</th><th>Region</th><th>Country</th></tr></thead>
+			<tbody>
+				<tr><td>Versailles</td><td rowspan="2">Île-de-France</td></tr>
+				<tr class="sale"><td>Paris</td></tr>
+			</tbody>
+		</table>
+		<table><tr class="layout"><td><h2>Layout</h2></td></tr></table>`, "trailing-span.html");
+	const markdown = { format: "markdown", readability: false };
+	const { body } = await render(url, { ...markdown, selector: "tr.sale" });
+	assert.equal(body, "|  |  |  |\n| --- | --- | --- |\n| Paris |  |  |");
+	const layout = await render(url, { ...markdown, selector: "tr.layout" });
+	assert.equal(layout.body, "## Layout");
+});
+
+test("Markdown orders the footer after the body even when the footer comes first in markup", opts, async () => {
+	const url = fixtureUrl(`<!doctype html>
+		<title>Monthly costs</title><nav>Site navigation</nav>
+		<article><h1>Monthly costs</h1><p>${PROSE.repeat(3)}</p>
+		<table>
+			<tfoot><tr><td>Total</td><td>30</td></tr></tfoot>
+			<tbody><tr><th>Month</th><th>Cost</th></tr>
+			<tr><td>January</td><td>10</td></tr><tr><td>February</td><td>20</td></tr></tbody>
+		</table>
+		<p>${PROSE.repeat(2)}</p></article>`, "footer-first.html");
+	const expected = "| Month | Cost |\n| --- | --- |\n| January | 10 |\n| February | 20 |\n| Total | 30 |";
+	for (const readability of [true, false]) {
+		const { body } = await render(url, { format: "markdown", readability });
+		assert.ok(body.includes(expected), body);
+		if (readability) assert.doesNotMatch(body, /Site navigation/);
+	}
+	const scoped = await render(url, {
+		format: "markdown",
+		readability: false,
+		selector: "tfoot, tbody tr:first-child",
+	});
+	assert.equal(scoped.body, "| Month | Cost |\n| --- | --- |\n| Total | 30 |");
+});
+
+test("a source row attribute does not hide visible Markdown content", opts, async () => {
+	const url = fixtureUrl(`<!doctype html>
+		<title>Monthly costs</title><nav>Site navigation</nav>
+		<article><h1>Monthly costs</h1><p>${PROSE.repeat(3)}</p>
+		<table id="costs">
+			<thead><tr><th>Kind</th><th>Amount</th></tr></thead>
+			<tbody><tr><td>Fee</td><td>$12</td></tr>
+			<tr class="sum" data-trawl-unselected><td>Sum</td><td>Monthly total</td></tr></tbody>
+		</table>
+		<p>${PROSE.repeat(2)}</p></article>`, "source-row-attribute.html");
+	for (const readability of [true, false]) {
+		const { body } = await render(url, { format: "markdown", readability });
+		assert.ok(body.includes("| Fee | $12 |\n| Sum | Monthly total |"), body);
+		if (readability) assert.doesNotMatch(body, /Site navigation/);
+	}
+	const scoped = await render(url, { format: "markdown", readability: false, selector: "#costs thead, .sum" });
+	assert.equal(scoped.body, "| Kind | Amount |\n| --- | --- |\n| Sum | Monthly total |");
+});
+
+test("a selected table row keeps nested rows and its place among other matches", opts, async () => {
+	const url = fixtureUrl(`<!doctype html>
+		<div class="note"><p>Before.</p></div>
+		<table>
+			<tr><td>Omitted</td><td>Omitted</td></tr>
+			<tr class="chosen"><td>Selected</td><td>
+				<table><tr><th>Name</th></tr><tr><td>Alice</td></tr></table>
+			</td></tr>
+		</table>
+		<div class="note"><p>After.</p></div>`, "scoped-nested-table.html");
+	const { body } = await render(url, {
+		format: "markdown",
+		readability: false,
+		selector: ".note, tr.chosen",
+	});
+	assert.equal(body, [
+		"Before.",
+		"|  |  |\n| --- | --- |\n| Selected | \\| Name \\| \\| --- \\| \\| Alice \\| |",
+		"After.",
+	].join("\n\n"));
+});
+
+test("unwraps a one-cell table and keeps a headerless table valid", opts, async () => {
+	const { body } = await render(fixtureUrl(TABLE_PAGE, "tables.html"), {
+		format: "markdown",
+		readability: false,
+	});
+
+	assert.equal(
+		body,
+		[
+			"## Wrapped\n\nLayout around the page.",
+			"|  |  |\n| --- | --- |\n| plain | cells |\n| 1 | 2 |",
+			"| A | B |\n| --- | --- |\n| a | b1 |\n|  | b2 |",
+		].join("\n\n"),
+	);
 });
 
 // Readability is injected as an inline <script>, which a nonce/hash-based
@@ -2493,7 +2815,12 @@ test("cookies: the Cookie header is not forwarded on a cross-origin robots.txt r
 const FRAME_DOC = `<!doctype html>
 <title>Frame title</title>
 <nav>Frame nav chrome</nav>
-<article><h2>Frame heading</h2><p>${PROSE}</p><p>Frame one text.</p></article>`;
+<article><h2>Frame heading</h2><p>${PROSE}</p><p>Frame one text.</p>
+  <table><tr><th>Team</th><th>Person</th></tr>
+    <tr><td rowspan="0">Blue</td><td>Al</td></tr><tr><td>Bo</td></tr>
+  </table>
+  <pre><code class="language-js">const team = "Blue";</code></pre>
+</article>`;
 
 const OTHER_FRAME_DOC =
 	"<!doctype html><title>Other</title><p>Other origin frame text.</p>";
@@ -2636,6 +2963,9 @@ test("includeFrames: markdown appends frame sections on the Readability path and
 			// line, and carry the frame's own heading, as Markdown.
 			assert.match(body.slice(first), /^--- frame: [^\n]+ ---\n/, `${what}: ${body}`);
 			assert.match(body.slice(first), /#+ Frame heading\n/, `${what}: ${body}`);
+			const frame = body.slice(first, second);
+			assert.ok(frame.includes("| Team | Person |\n| --- | --- |\n| Blue | Al |\n|  | Bo |"), frame);
+			assert.ok(frame.includes('```js\nconst team = "Blue";\n```'), frame);
 			// The default path went through Readability, which dropped the
 			// frame's nav chrome; --no-readability converts the frame as-is.
 			if (readability) assert.doesNotMatch(body, /Frame nav chrome/, what);

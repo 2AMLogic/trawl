@@ -3,7 +3,6 @@
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { chromium } from "playwright-core";
-import TurndownService from "turndown";
 import { AbortError, throwIfAborted } from "./abort.mjs";
 import { resolveExecutablePath } from "./browser.mjs";
 import {
@@ -25,6 +24,7 @@ import {
 	CooldownError,
 	createCooldownStore,
 } from "./cooldown.mjs";
+import { markdownConverter } from "./markdown.mjs";
 import { createPacer, validateMinInterval } from "./pacing.mjs";
 import {
 	ROBOTS_TIMEOUT_MS,
@@ -753,17 +753,6 @@ export async function defaultUserAgent() {
 const require = createRequire(import.meta.url);
 const READABILITY_PATH = require.resolve("@mozilla/readability/Readability.js");
 
-function markdownConverter() {
-	// Turndown's defaults are setext headings and 4-space-indented code; both
-	// lose information the moment output is re-parsed, so pin the ATX/fenced
-	// forms every Markdown consumer expects.
-	return new TurndownService({
-		headingStyle: "atx",
-		codeBlockStyle: "fenced",
-		bulletListMarker: "-",
-	});
-}
-
 // --- open shadow roots (#253) ---------------------------------------------
 //
 // `innerText`, `innerHTML` and Readability's document clone all walk the light
@@ -775,13 +764,10 @@ function markdownConverter() {
 // are) exactly where the slot sits. Unassigned light children and everything
 // in a closed root are not rendered at all.
 //
-// So the two in-page functions below rebuild each scope's flat tree as a
-// plain copy, slot assignment resolved, and read that; `readScope` chooses
-// between them and Playwright's own getters. Serialized into the page by
-// `page.evaluate` / `locator.evaluate`, they may not close over this module.
-// A scope with no open shadow root in its composed subtree never reaches
-// them: its output stays Playwright's own `innerText()` / `innerHTML()`,
-// byte for byte.
+// The in-page readers use a plain copy of the flat tree when a scope needs
+// shadow content or slot assignment. An ordinary light-DOM scope uses its
+// own text or markup directly. Playwright serializes the readers into the
+// page, so they may not close over this module.
 
 // Which of `elements` hold an open shadow root in their composed subtree — the
 // element itself or any element below it, through light children and open
@@ -809,7 +795,7 @@ function openShadowRoots(elements) {
 // as a plain copy, read the way `mode.kind` wants:
 //   - "text": `innerText` of the visible content, read from a layout.
 //   - "html": `innerHTML` of everything, as markup.
-//   - "markdown": `innerHTML` of the visible content, `<script>`/`<style>` out.
+//   - "markdown": the visible element copy, with `<script>` and `<style>` left out.
 //   - "article": Readability over a document clone with that body.
 function readComposed(el, mode) {
 	const HTML = "http://www.w3.org/1999/xhtml";
@@ -875,8 +861,16 @@ function readComposed(el, mode) {
 	}
 
 	// `node` at its place in the flat tree.
-	function place(node, parent) {
+	function render(node, parent, parentContentsStyle) {
 		if (typeOf(node) === 3) {
+			if (parentContentsStyle) {
+				// A display: contents parent has no box to test. Its text
+				// can still have a layout, even through a slot.
+				if (parentContentsStyle.visibility !== "visible") return;
+				const range = doc.createRange();
+				range.selectNodeContents(node);
+				if (!range.getClientRects().length) return;
+			}
 			parent.append(out.createTextNode(node.data));
 			return;
 		}
@@ -885,11 +879,22 @@ function readComposed(el, mode) {
 			if (typeOf(node) === 8 && !visible) parent.append(out.createComment(node.data));
 			return;
 		}
+		let contentsStyle;
 		if (visible) {
 			// Script and style text is not page content, whatever a page's
 			// CSS does to the elements; nor is anything a person cannot see.
 			if (isElement(node, "script") || isElement(node, "style")) return;
-			if (!Element.prototype.checkVisibility.call(node, { visibilityProperty: true })) return;
+			if (!Element.prototype.checkVisibility.call(node, { visibilityProperty: true })) {
+				contentsStyle = doc.defaultView.getComputedStyle(node);
+				if (contentsStyle.display !== "contents") return;
+			}
+		}
+		if (isElement(node, "slot")) {
+			const assigned = HTMLSlotElement.prototype.assignedNodes.call(node);
+			for (const child of assigned.length ? assigned : childrenOf(node)) {
+				render(child, parent, contentsStyle);
+			}
+			return;
 		}
 		// A template's children live in its content fragment; the inert
 		// document copies the whole thing in one go, nothing runs there.
@@ -898,26 +903,16 @@ function readComposed(el, mode) {
 			return;
 		}
 		const copy = shell(node);
+		if (mode.rowSources && isElement(node, "tr")) mode.rowSources.set(copy, node);
 		parent.append(copy);
-		fill(node, copy);
+		fill(node, copy, contentsStyle);
 	}
 
 	// The children of `node` as rendered: a host's light children are reached
 	// only through its slots, so its shadow root stands in for them.
-	function fill(node, copy) {
+	function fill(node, copy, contentsStyle) {
 		const shadow = Reflect.get(Element.prototype, "shadowRoot", node);
-		for (const child of childrenOf(shadow ?? node)) render(child, copy);
-	}
-
-	// `node` where it is rendered: a slot shows its assigned nodes, or its
-	// own children when nothing is assigned to it.
-	function render(node, parent) {
-		if (isElement(node, "slot")) {
-			const assigned = HTMLSlotElement.prototype.assignedNodes.call(node);
-			for (const kid of assigned.length > 0 ? assigned : childrenOf(node)) render(kid, parent);
-			return;
-		}
-		place(node, parent);
+		for (const child of childrenOf(shadow ?? node)) render(child, copy, contentsStyle);
 	}
 
 	if (kind === "article") {
@@ -940,7 +935,7 @@ function readComposed(el, mode) {
 			}
 		}
 		// `Readability` is a global declared by the script injected before.
-		const article = new Readability(clone).parse();
+		const article = new Readability(clone, { keepClasses: true }).parse();
 		if (!article) return null;
 		return { title: article.title ?? "", content: article.content ?? "" };
 	}
@@ -948,6 +943,7 @@ function readComposed(el, mode) {
 	// The scope element itself is copied as-is, hidden or not.
 	const copy = shell(el);
 	fill(el, copy);
+	if (kind === "markdown") return copy;
 	if (kind === "text" && !rendered) return copy.textContent;
 	if (!live) return copy.innerHTML;
 	doc.documentElement.append(copy);
@@ -1025,7 +1021,7 @@ function readInPage({ selector, frameNumber, format, parseArticle }, flat) {
 					doc.body.replaceChildren(el);
 				}
 				if (el) {
-					const article = new Readability(doc).parse();
+					const article = new Readability(doc, { keepClasses: true }).parse();
 					if (article?.content) {
 						result.article = { title: article.title ?? "", content: article.content };
 					}
@@ -1039,7 +1035,7 @@ function readInPage({ selector, frameNumber, format, parseArticle }, flat) {
 	// keep the fallback here too, before a navigation can replace the DOM.
 	if (frameNumber !== undefined && !result.article) {
 		result.html = composed(document.body)
-			? flat.read(document.body, { kind: "markdown" })
+			? flat.read(document.body, { kind: "markdown" }).innerHTML
 			: document.body.innerHTML;
 	}
 	return result;
@@ -1048,9 +1044,13 @@ function readInPage({ selector, frameNumber, format, parseArticle }, flat) {
 // One self-contained source for `evaluate`: an in-page function cannot close
 // over this module, so the functions it calls are written into it. A second
 // call to install them would let a navigation land in between.
-const READ_IN_PAGE = new Function(
-	`return (args) => (${readInPage})(args, { isComposed: ${openShadowRoots}, read: ${readComposed} });`,
-)();
+function withFlatTree(reader) {
+	return new Function(
+		`return (arg) => (${reader})(arg, { isComposed: ${openShadowRoots}, read: ${readComposed} });`,
+	)();
+}
+
+const READ_IN_PAGE = withFlatTree(readInPage);
 
 // A frame may navigate between Playwright calls. Take its URL, rendered text
 // and any Markdown source in one evaluation of the same live document.
@@ -1069,8 +1069,67 @@ async function readDocument(page, { selector, frameNumber, format, readability }
 	return await page.evaluate(READ_IN_PAGE, { selector, frameNumber, format, parseArticle });
 }
 
-function toMarkdown({ article, html, text }) {
-	const turndown = markdownConverter();
+// Group selected rows and sections at their table's first match. Pass each
+// table with its source rows intact so the converter can resolve spans and
+// dimensions, with the selected rows recorded separately from the HTML.
+function scopedMarkdownParts(elements, flat) {
+	const parts = [];
+	const tables = new Map();
+	const rowTags = new Set(["tr", "tbody", "thead", "tfoot"]);
+	const markup = [];
+	// A scope inside a shadow root can contain a slot even without a
+	// shadow host of its own. Resolve the slot in the original document.
+	const composed = (el) =>
+		Node.prototype.getRootNode.call(el) instanceof ShadowRoot || flat.isComposed(el);
+	// Build in a detached document so cloning selected markup has no
+	// effect on the live page.
+	const detached = document.implementation.createHTMLDocument();
+	const flushMarkup = () => {
+		if (markup.length) parts.push({ html: markup.splice(0).join("\n") });
+	};
+	for (const el of elements) {
+		const table = rowTags.has(el.localName) ? el.closest("table") : null;
+		if (!table?.rows) {
+			const scope = composed(el) ? flat.read(el, { kind: "markdown" }) : el;
+			markup.push(el.localName === "table" ? scope.outerHTML : scope.innerHTML);
+			continue;
+		}
+		if (!tables.has(table)) {
+			flushMarkup();
+			const rows = new Set();
+			tables.set(table, rows);
+			parts.push({ table, rows });
+		}
+		const rows = tables.get(table);
+		if (el.localName === "tr") rows.add(el);
+		else for (const row of el.rows) rows.add(row);
+	}
+	flushMarkup();
+	return parts.map(({ html, table, rows }) => {
+		if (!table) return { html };
+		// Flattening can omit hidden rows. Match the copied rows to the
+		// selected source nodes before clearing the other cells.
+		const rowSources = new WeakMap();
+		const flatten = composed(table);
+		const copy = flatten
+			? flat.read(table, { kind: "markdown", rowSources })
+			: detached.importNode(table, true);
+		const selectedRows = flatten
+			? Array.from(copy.rows, (row) => rows.has(rowSources.get(row)))
+			: Array.from(table.rows, (row) => rows.has(row));
+		copy.caption?.remove();
+		// Unmatched cells only contribute their positions and spans.
+		Array.from(copy.rows).forEach((row, index) => {
+			if (!selectedRows[index]) for (const cell of row.cells) cell.replaceChildren();
+		});
+		return { html: copy.outerHTML, selectedRows };
+	});
+}
+
+const SCOPED_MARKDOWN_PARTS = withFlatTree(scopedMarkdownParts);
+
+function toMarkdown({ article, html, text, selectedRows }) {
+	const turndown = markdownConverter(selectedRows);
 	if (!article) return html === undefined ? text : turndown.turndown(html).trim();
 
 	const body = turndown.turndown(article.content).trim();
@@ -1091,7 +1150,8 @@ async function extractMarkdown(page, { selector, readability }) {
 
 	// Either --no-readability, or Readability found nothing article-like.
 	// Convert the scoped markup verbatim to keep sparse pages from rendering as "".
-	return toMarkdown({ html: await readScope(page, selector ?? "body", "markdown") });
+	const parts = await page.locator(selector ?? "body").evaluateAll(SCOPED_MARKDOWN_PARTS);
+	return parts.map(toMarkdown).filter(Boolean).join("\n\n");
 }
 
 // One record per link, `href<TAB>text`, returned unjoined: the text keeps

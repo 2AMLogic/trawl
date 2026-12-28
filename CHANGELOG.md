@@ -81,6 +81,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`-f markdown` keeps tables (#254).** Every table became one paragraph per
+  cell, so rows and columns could not be recovered. A table is now a pipe
+  table with the same rows and columns, on both the Readability and the
+  `--no-readability` path, and its cells keep their links and inline code.
+  Rows follow browser table order, with foot rows after the body.
+  The first row is the header when it is in a `<thead>` or all `<th>`; a
+  table without one gets the empty header row Markdown requires. A `<br>` or
+  a block element in a cell is joined onto the cell's one line. Escaped pipes
+  stay within the cell, including in nested tables and links. Inline code
+  containing a backslash immediately before a pipe uses a `<code>` tag with
+  character references to preserve the literal text and the following cells.
+  A `colspan` or `rowspan` cell sits in its first row and column and
+  leaves the cells it spans empty. A rowspan stops at the end of its row group,
+  and `rowspan="0"` covers the rest of that group. A `<caption>` becomes a
+  paragraph even for a table with no rows or a single cell. A nested table
+  fits on one line inside its cell, and a table with one row and one column
+  is unwrapped.
+  Readability still drops tables it takes for layout. With `--no-readability`,
+  a `--selector` naming a `table`, `tbody` or `tr` keeps rows and sections
+  grouped by their original table, each with its own header. Selected rows
+  retain their table's width and the original position of every cell. A
+  `colspan` is capped at 1000, as browsers do. The same Markdown conversion
+  applies to frames read with `--include-frames`.
+  Fenced code blocks keep their language tag on the Readability path
+  (` ```js `), which Readability stripped with the rest of the class
+  attributes.
 - **A URL that is a download — a CSV, anything sent as an attachment, a PDF in
   the headless shell — fails with a clear error (#256).** `trawl <pdf-url>` used to fail with the
   browser's own `page.goto: Download is starting` and a call log in raw
@@ -133,13 +159,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `<slot>` shows the nodes assigned to it, or its fallback content when none
   are, so nested components work and slotted light DOM appears exactly once,
   at the slot. Light children assigned to no slot are not printed, since they
-  are not rendered. Inside a shadow root, hidden elements and
+  are not rendered. Text and Markdown keep visible content inside
+  `display: contents` wrappers in shadow roots. Hidden elements and
   `<script>`/`<style>` text stay out of text and Markdown output. `--selector`
   works for an element that contains a component, for the host itself and for
   an element inside an open shadow root. A closed shadow root is not read: its
   content is not reachable, and its host prints with its light DOM only. A
-  page with no open shadow root gives byte-identical output in all three
-  formats, `-f links` order and output are unchanged, a `--screenshot` taken
+  page with no open shadow root still uses the ordinary DOM for extraction.
+  The `-f links` order and output are unchanged, a `--screenshot` taken
   in the same run still shows the page as rendered, and a shadow-root page
   with a strict CSP — `require-trusted-types-for 'script'` included — still
   extracts in text and HTML. MCP `fetch_page` returns the same content, and

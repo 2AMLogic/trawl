@@ -261,6 +261,39 @@ and can eat the content on docs sites and single-column apps — pass
 `--no-readability` to convert the page as-is, or use `-f text`, which is never
 filtered.
 
+A table becomes a pipe table with the same rows and columns, on either path,
+and its cells keep their links and inline code:
+
+```markdown
+| Plan | Price |
+| --- | --- |
+| Basic | `$5` |
+```
+
+Rows follow browser table order, with head rows first and foot rows last.
+The first row is the header when it sits in a `<thead>` or is all `<th>`.
+A table without one gets an empty header row, which Markdown requires. A
+`<br>` or a block element (`<p>`, a list) inside a cell is joined onto the
+cell's one line. Pipes are escaped inside cells, including links and inline
+code. Inline code containing a backslash immediately before a pipe uses a
+`<code>` tag with character references so GFM readers preserve both characters.
+`colspan` and `rowspan` cells sit in their first row and column and leave
+the cells they span empty. A rowspan stops at the end of its row group
+(`<thead>`, `<tbody>` or `<tfoot>`).
+`rowspan="0"` covers all remaining rows in that group.
+
+A `<caption>` becomes a paragraph before the table, even when the table has
+no rows or a single cell. A table with one row and one column is unwrapped,
+keeping the cell's original structure. A table nested in a cell is written
+on one line inside that cell. Readability still drops tables it takes for
+layout.
+
+With `--no-readability`, a `--selector` naming a `table`, `tbody` or `tr`
+converts the matches as tables. Rows and sections from each table stay
+together, with separate headers for separate tables. Selected rows keep the
+width of the source table and the original position of every cell, including
+when an omitted row spans into the selection.
+
 ### Web components (shadow DOM)
 
 Many sites build their pages from web components, which render into *shadow
@@ -270,15 +303,15 @@ shows, so `-f text`, `-f html` and `-f markdown` include the content of every
 content takes the place of its host, and each `<slot>` shows the light DOM
 assigned to it (its fallback content when nothing is), so nested components
 work and slotted content appears exactly once, where the slot sits. Inside a
-shadow root, hidden elements and `<script>`/`<style>` text stay out of text
-and Markdown output; `-f html` keeps them as markup, as it does for the rest
+shadow root, text and Markdown include visible content inside `display: contents`
+wrappers. Hidden elements and `<script>`/`<style>` text stay out of text
+and Markdown output. `-f html` keeps them as markup, as it does for the rest
 of the page. A **closed** shadow root is not read: its content is not
 reachable, so its host prints with its light DOM only. `--selector` works for
 an element that contains a component, for the host itself and for an element
-inside an open shadow root. `-f links` is unchanged, and so is every page with
-no open shadow root. The CLI, the library and the MCP server all read the
-same content, in the page
-and in any frame read with `--include-frames`.
+inside an open shadow root. Link extraction already follows open roots. On
+pages without open shadow roots, all formats read the ordinary DOM. The CLI, the library and the MCP server all read the
+same content in the page and in any frame read with `--include-frames`.
 
 ### Iframes
 
