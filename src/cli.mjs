@@ -1027,8 +1027,9 @@ function readCookieSource(file, read = readFileSync) {
 // hint ("import" / "use").
 function selectCookies(parsed, { domain, allow, includeAuth, now, verb }) {
 	const result = filterCookies(parsed, { domain, allow, includeAuth, now });
-	const accepted = result.cookies.filter((c) => !browserWouldReject(c));
-	const refused = result.cookies.filter((c) => browserWouldReject(c));
+	const accepted = [];
+	const refused = [];
+	for (const c of result.cookies) (browserWouldReject(c) ? refused : accepted).push(c);
 	const summary = summarize({ ...result, cookies: accepted });
 
 	const dropped = [];
