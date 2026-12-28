@@ -96,7 +96,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fits on one line inside its cell, and a single-cell table is unwrapped.
   Readability still drops tables it takes for layout. With `--no-readability`,
   a `--selector` naming a `table`, `tbody` or `tr` keeps rows and sections
-  grouped by their original table, each with its own header. The same Markdown
+  grouped by their original table, each with its own header, and selected rows
+  keep their source columns. A `colspan` is capped at 1000, as browsers do.
+  The same Markdown
   conversion applies to frames read with `--include-frames`.
   Fenced code blocks keep their language tag on the Readability path
   (` ```js `), which Readability stripped with the rest of the class

@@ -286,7 +286,9 @@ that cell. Readability still drops tables it takes for layout.
 
 With `--no-readability`, a `--selector` naming a `table`, `tbody` or `tr`
 converts the matches as tables. Rows and sections from each table stay
-together, with separate headers for separate tables.
+together, with separate headers for separate tables. A selected row keeps
+the columns it has in the whole table, also when the cell spanning into it is
+in a row that was not selected.
 
 ### Iframes
 

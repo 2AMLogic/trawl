@@ -24,7 +24,7 @@ import {
 	CooldownError,
 	createCooldownStore,
 } from "./cooldown.mjs";
-import { markdownConverter } from "./markdown.mjs";
+import { markdownConverter, UNSELECTED_ROW } from "./markdown.mjs";
 import { createPacer, validateMinInterval } from "./pacing.mjs";
 import {
 	ROBOTS_TIMEOUT_MS,
@@ -738,43 +738,53 @@ async function readDocument(page, { selector, frameNumber, format, readability }
 
 // Table rows and sections are parsed only inside a <table>: handed to the
 // Markdown converter on their own, their tags are dropped and the cell text
-// runs together. Rebuild each selected table at its first match, keeping
-// the original row groups for header detection and rowspan boundaries.
+// runs together. Rebuild each selected table at its first match. A matched
+// row brings its whole row group, with the unmatched rows marked, so that
+// spans starting in them still hold their columns.
 async function scopedHtml(page, scope) {
-	return await page.locator(scope).evaluateAll((elements) => {
+	return await page.locator(scope).evaluateAll((elements, unselected) => {
 		const parts = [];
 		const tables = new Map();
-		const sections = new Map();
+		const groups = new Map();
 		const sectionTags = new Set(["tbody", "thead", "tfoot"]);
 		// Build in a detached document so cloning selected markup has no
 		// effect on the live page.
 		const detached = document.implementation.createHTMLDocument();
-		for (const el of elements) {
-			if (el.localName !== "tr" && !sectionTags.has(el.localName)) {
-				parts.push(el.localName === "table" ? el.outerHTML : el.innerHTML);
-				continue;
-			}
-			const owner = el.closest("table") ?? el;
-			if (!tables.has(owner)) {
-				const table = detached.createElement("table");
-				tables.set(owner, table);
-				parts.push(table);
-			}
-			const table = tables.get(owner);
-			const section = el.parentElement;
-			if (el.localName === "tr" && sectionTags.has(section?.localName)) {
-				if (!sections.has(section)) {
-					const group = detached.createElement(section.localName);
-					sections.set(section, group);
-					table.append(group);
+		const rowsOf = (parent) => Array.from(parent.children).filter((child) => child.localName === "tr");
+		// The copy of a row group, all of its rows unselected to begin with.
+		const copyGroup = (source) => {
+			if (!groups.has(source)) {
+				const owner = source.closest("table") ?? source;
+				if (!tables.has(owner)) {
+					const table = detached.createElement("table");
+					tables.set(owner, table);
+					parts.push(table);
 				}
-				sections.get(section).append(detached.importNode(el, true));
+				const group = detached.createElement(
+					sectionTags.has(source.localName) ? source.localName : "tbody",
+				);
+				for (const row of rowsOf(source)) {
+					const copy = detached.importNode(row, true);
+					copy.setAttribute(unselected, "");
+					group.append(copy);
+				}
+				tables.get(owner).append(group);
+				groups.set(source, group);
+			}
+			return groups.get(source);
+		};
+		for (const el of elements) {
+			if (sectionTags.has(el.localName)) {
+				for (const row of copyGroup(el).children) row.removeAttribute(unselected);
+			} else if (el.localName === "tr") {
+				const source = el.parentElement;
+				copyGroup(source).children[rowsOf(source).indexOf(el)].removeAttribute(unselected);
 			} else {
-				table.append(detached.importNode(el, true));
+				parts.push(el.localName === "table" ? el.outerHTML : el.innerHTML);
 			}
 		}
 		return parts.map((part) => part.outerHTML ?? part).join("\n");
-	});
+	}, UNSELECTED_ROW);
 }
 
 function toMarkdown({ article, html, text }) {

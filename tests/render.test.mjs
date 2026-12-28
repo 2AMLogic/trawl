@@ -668,6 +668,42 @@ test("selected rows and sections keep each table's headers and row groups", opts
 	}
 });
 
+test("counts a row fully covered by a rowspan, with and without Readability", opts, async () => {
+	const url = fixtureUrl(`<!doctype html>
+		<title>Rota</title>
+		<article><h1>Rota</h1><p>${PROSE.repeat(3)}</p>
+		<table><thead><tr><th>Team</th><th>Person</th></tr></thead>
+		<tbody><tr><td colspan="2" rowspan="2">Holiday</td></tr><tr></tr>
+		<tr><td>Red</td><td>Bo</td></tr></tbody></table>
+		<p>${PROSE.repeat(2)}</p></article>`, "rota.html");
+	const expected = "| Team | Person |\n| --- | --- |\n| Holiday |  |\n|  |  |\n| Red | Bo |";
+	for (const readability of [true, false]) {
+		const { body } = await render(url, { format: "markdown", readability });
+		assert.ok(body.includes(expected), body);
+	}
+});
+
+test("selected rows keep their columns when the row starting a span is left out", opts, async () => {
+	const url = fixtureUrl(`<!doctype html>
+		<table id="prices">
+			<thead><tr><th>Plan</th><th>Price</th><th>Term</th></tr></thead>
+			<tbody>
+				<tr><td rowspan="2">Basic</td><td>$5</td><td rowspan="2">yearly</td></tr>
+				<tr class="sale"><td>$4</td></tr>
+			</tbody>
+		</table>`, "sale.html");
+	const { body } = await render(url, {
+		format: "markdown",
+		readability: false,
+		selector: "#prices thead, tr.sale",
+	});
+	assert.equal(body, "| Plan | Price | Term |\n| --- | --- | --- |\n|  | $4 |  |");
+
+	// Alone, the row still has the columns on both sides of its cell.
+	const alone = await render(url, { format: "markdown", readability: false, selector: "tr.sale" });
+	assert.equal(alone.body, "|  |  |  |\n| --- | --- | --- |\n|  | $4 |  |");
+});
+
 test("unwraps a one-cell table and keeps a headerless table valid", opts, async () => {
 	const { body } = await render(fixtureUrl(TABLE_PAGE, "tables.html"), {
 		format: "markdown",

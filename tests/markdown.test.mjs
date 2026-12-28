@@ -140,6 +140,23 @@ test("a caption becomes the paragraph before the table", () => {
 	);
 });
 
+const ROTA = `<table><tr><th>Team</th><th>Person</th></tr><tr><td colspan="2" rowspan="2">Holiday</td></tr><tr></tr><tr><td>Red</td><td>Bo</td></tr></table>`;
+
+test("a row fully covered by a rowspan counts and is kept", () => {
+	assert.equal(
+		md(ROTA),
+		"| Team | Person |\n| --- | --- |\n| Holiday |  |\n|  |  |\n| Red | Bo |",
+	);
+});
+
+test("a colspan past the browser's limit of 1000 is capped", () => {
+	for (const span of [1000, 1001, 100000]) {
+		const delimiter = md(`<table><tr><td colspan="${span}">a</td></tr><tr><td>b</td></tr></table>`)
+			.split("\n")[1];
+		assert.equal(delimiter.split("---").length - 1, 1000, `colspan=${span}`);
+	}
+});
+
 test("a caption survives a single-cell unwrap and a table with no rows", () => {
 	assert.equal(
 		md(`<table><caption>Monthly <em>total</em></caption><tr><td>$12</td></tr></table>`),

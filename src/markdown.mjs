@@ -4,6 +4,14 @@
 
 import TurndownService from "turndown";
 
+// Marks a row that is in the markup only so the spans around it resolve: it
+// takes its place in the grid and is left out of the output. `--selector`
+// sets it on the rows it did not match.
+export const UNSELECTED_ROW = "data-trawl-unselected";
+
+// The browser caps `colspan` here; Domino reflects whatever the page says.
+const MAX_COLSPAN = 1000;
+
 // Domino's table.rows and row.cells include descendants of nested tables.
 // Keep each row's actual parent so adjacent <tbody> elements stay distinct.
 function tableRows(table) {
@@ -12,12 +20,12 @@ function tableRows(table) {
 		.flatMap((child) => child.localName === "tr" ? [child] : Array.from(child.children))
 		.filter((row) => row.localName === "tr")
 		.map((row) => ({
+			selected: !row.hasAttribute(UNSELECTED_ROW),
 			group: row.parentNode,
 			cells: Array.from(row.children).filter(
 				(cell) => cell.localName === "td" || cell.localName === "th",
 			),
-		}))
-		.filter(({ cells }) => cells.length > 0);
+		}));
 }
 
 // A cell's content on one line. A pipe table cell cannot hold a line break
@@ -35,25 +43,39 @@ function cellLine(content) {
 // `colspan` sits in its first column followed by empty ones; a cell with
 // `rowspan` sits in its first row, and the rows it spans hold an empty cell
 // in that column. Markdown has no merged cells, and this keeps every row
-// the width of the table.
+// the width of the table. Every row is walked, so that spans are counted
+// against the source; a row is returned if it is selected and either has
+// cells or is covered by a span from above.
 function tableGrid(rows, converted) {
 	const grid = [];
 	let coveredUntil = [];
 	let width = 0;
-	rows.forEach(({ group, cells }, r) => {
+	rows.forEach((row, r) => {
+		const { group, cells, selected } = row;
 		// A zero rowspan lasts until the group changes. Track only the end
 		// of each column's span, even if the declared height is enormous.
 		if (group !== rows[r - 1]?.group) coveredUntil = [];
 		const line = [];
-		for (const cell of cells) {
+		const skipCovered = () => {
 			while (coveredUntil[line.length] > r) line.push("");
+		};
+		let offset = 0;
+		for (const cell of cells) {
+			skipCovered();
+			if (cell === cells[0]) offset = line.length;
 			const end = cell.rowSpan === 0 ? Infinity : r + cell.rowSpan;
-			for (let i = 0; i < (cell.colSpan || 1); i++) {
+			const span = Math.min(cell.colSpan || 1, MAX_COLSPAN);
+			for (let i = 0; i < span; i++) {
 				coveredUntil[line.length] = end;
 				line.push(i === 0 ? cellLine(converted.get(cell)) : "");
 			}
 		}
-		grid.push(line);
+		// Columns still covered to the right of the last cell.
+		for (let i = line.length; i < coveredUntil.length; i++) {
+			if (coveredUntil[i] > r) while (line.length <= i) line.push("");
+		}
+		if (!selected || line.length === 0) return;
+		grid.push({ ...row, offset, line });
 		width = Math.max(width, line.length);
 	});
 	return { grid, width };
@@ -64,15 +86,14 @@ const pipeRow = (cells) => `| ${cells.join(" | ")} |`;
 // A table as a GFM pipe table: a header row, a delimiter row, then the body.
 // Markdown requires the header, so a table without one gets an empty header
 // row.
-function pipeTable(rows, converted) {
-	const { grid, width } = tableGrid(rows, converted);
-	const lines = grid.map((line) =>
+function pipeTable(grid, width) {
+	const lines = grid.map(({ line }) =>
 		pipeRow(line.concat(Array(width - line.length).fill(""))),
 	);
-	const first = rows[0];
+	const [first] = grid;
 	const header =
 		first.group.localName === "thead" ||
-		first.cells.every((cell) => cell.localName === "th");
+		(first.cells.length > 0 && first.cells.every((cell) => cell.localName === "th"));
 	if (!header) lines.unshift(pipeRow(Array(width).fill("")));
 	lines.splice(1, 0, pipeRow(Array(width).fill("---")));
 
@@ -82,12 +103,13 @@ function pipeTable(rows, converted) {
 function tableMarkdown(table, converted) {
 	const caption = Array.from(table.children).find((child) => child.localName === "caption");
 	const title = converted.get(caption);
-	const rows = tableRows(table);
-	if (rows.length === 0) return title ?? "";
+	const { grid, width } = tableGrid(tableRows(table), converted);
+	if (grid.length === 0) return title ?? "";
 	// Unwrap a single cell so a page wrapped in one keeps its structure.
-	const body = rows.length === 1 && rows[0].cells.length === 1
-		? converted.get(rows[0].cells[0])
-		: pipeTable(rows, converted);
+	const [first] = grid;
+	const body = grid.length === 1 && first.cells.length === 1 && first.offset === 0
+		? converted.get(first.cells[0])
+		: pipeTable(grid, width);
 	return [title, body].filter(Boolean).join("\n\n");
 }
 
