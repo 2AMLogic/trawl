@@ -768,6 +768,31 @@ test("a body over budget comes back truncated, not cut silently", async () => {
 	assert.match(text(result), /truncated to 20 of 500 characters/);
 });
 
+test("an embedded image no longer pushes markdown page text past the budget", opts, async () => {
+	const image = `data:image/png;base64,${"iVBORw0KGgo".repeat(300)}`;
+	const site = await serve({
+		"/page": `<!doctype html><title>Logo</title><body><img src="${image}" alt="Logo"><p>The last line of the page.</p></body>`,
+	});
+	try {
+		const fetch = (format) =>
+			callTool(
+				"fetch_page",
+				{ url: `${site.origin}/page`, format },
+				{ env: { TRAWL_MCP_MAX_CHARS: "500" } },
+			);
+
+		// The markup is over the budget only because of the image.
+		assert.match(text(await fetch("html")), /\[trawl: output truncated/);
+
+		const markdown = text(await fetch("markdown"));
+		assert.doesNotMatch(markdown, /truncated|iVBOR/);
+		assert.match(markdown, /!\[Logo\]\(data:omitted\)/);
+		assert.match(markdown, /The last line of the page\.$/);
+	} finally {
+		await site.close();
+	}
+});
+
 // A `fetch_links` stub built the way `render()` builds its result: `body` is
 // the records joined, and the records come back beside it.
 function stubLinks(links) {

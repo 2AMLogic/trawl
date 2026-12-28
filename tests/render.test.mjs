@@ -1028,6 +1028,37 @@ test("still returns markdown when there is no article", opts, async () => {
 	assert.match(body, /!\[Logo\]\(https:\/\/example\.com\/logo\.png\)/);
 });
 
+test("leaves inline data: payloads out of markdown, with and without Readability", opts, async () => {
+	const base64 = `data:image/png;base64,${"iVBORw0KGgo".repeat(300)}`;
+	const encoded = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg"/>')}`;
+	const prose = "A sentence of article prose, long enough for Readability to keep it. ".repeat(8);
+	const url = fixtureUrl(
+		`<!doctype html><title>Inline data</title><body><article>
+		<p>${prose}</p>
+		<p><img src="${base64}" alt="Logo"> <img src='${encoded}' alt="Vector"></p>
+		<p><a href="  DATA:text/plain,hello%20world">download</a></p>
+		<p><a href="https://example.com/home"><img src="${base64}" alt="Home"></a></p>
+		<table><tr><th>Chart</th><th>Note</th></tr><tr><td><img src="${base64}" alt="Sales"></td><td>${prose}</td></tr></table>
+		<p>${prose}</p>
+		</article></body>`,
+		"inline-data.html",
+	);
+
+	for (const readability of [true, false]) {
+		const { body } = await render(url, { format: "markdown", readability });
+		for (const kept of [
+			"![Logo](data:omitted)",
+			"![Vector](data:omitted)",
+			"[download](data:omitted)",
+			"[![Home](data:omitted)](https://example.com/home)",
+			"| ![Sales](data:omitted) |",
+		]) {
+			assert.ok(body.includes(kept), `readability ${readability}: ${kept}\n${body}`);
+		}
+		assert.doesNotMatch(body, /iVBOR|base64|svg|hello/, `readability ${readability}`);
+	}
+});
+
 test("keeps a table as a pipe table for --format markdown", opts, async () => {
 	const { body } = await render(fixtureUrl(TABLE_ARTICLE, "plans.html"), {
 		format: "markdown",

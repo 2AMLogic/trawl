@@ -81,6 +81,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`-f markdown` leaves inline `data:` payloads out (#270).** An image or
+  link with a `data:` address was copied in full, so one small logo could add
+  thousands of characters and push the page's own text past the MCP character
+  limit. The address is now written as `data:omitted`: an image keeps its alt
+  text and title (`![Logo](data:omitted)`) and a link keeps its text. Other
+  addresses are unchanged, as is `-f html`. The same applies with and without
+  Readability and to frames read with `--include-frames`.
 - **`-f markdown` keeps tables (#254).** Every table became one paragraph per
   cell, so rows and columns could not be recovered. A table is now a pipe
   table with the same rows and columns, on both the Readability and the

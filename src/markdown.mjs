@@ -1,8 +1,16 @@
 // HTML to Markdown, for `-f markdown`. Turndown does the conversion; this
-// module pins its options and adds the one thing it lacks: tables, which its
-// defaults reduce to one paragraph per cell (#254).
+// module pins its options, adds the one thing it lacks: tables, which its
+// defaults reduce to one paragraph per cell (#254), and leaves inline `data:`
+// payloads out of images and links (#270).
 
 import TurndownService from "turndown";
+
+// What is written in place of a `data:` address.
+const DATA_MARKER = "data:omitted";
+
+// A `data:` scheme as the browser's URL parser reads it, once tabs and line
+// breaks are dropped: in any letter case, after leading spaces and controls.
+const DATA_SCHEME = /^[\x00-\x20]*data:/i;
 
 // The browser caps `colspan` here; Domino reflects whatever the page says.
 const MAX_COLSPAN = 1000;
@@ -121,6 +129,22 @@ export function markdownConverter(selectedRows) {
 		codeBlockStyle: "fenced",
 		bulletListMarker: "-",
 	});
+	// A `data:` address carries the file itself, often thousands of characters
+	// that mean nothing to a reader. Swap in the marker, then let Turndown's
+	// own rule write the image or link, with its alt text and title.
+	for (const [tag, attribute, defaultRule] of [
+		["IMG", "src", "image"],
+		["A", "href", "inlineLink"],
+	]) {
+		turndown.addRule(`${defaultRule}Data`, {
+			filter: (node) => node.nodeName === tag
+				&& DATA_SCHEME.test(node.getAttribute(attribute)?.replace(/[\t\n\r]/g, "") ?? ""),
+			replacement: (content, node, options) => {
+				node.setAttribute(attribute, DATA_MARKER);
+				return options.rules[defaultRule].replacement(content, node, options);
+			},
+		});
+	}
 	// A backtick span preserves backslashes literally. Before a pipe, adding
 	// a table escape can leave an even run that GFM readers split. Use inline
 	// HTML for this case, encoding punctuation so the code stays literal.

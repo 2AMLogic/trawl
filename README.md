@@ -261,6 +261,10 @@ and can eat the content on docs sites and single-column apps — pass
 `--no-readability` to convert the page as-is, or use `-f text`, which is never
 filtered.
 
+An image or link with a `data:` address carries the file itself, so its address
+is written as `data:omitted`, keeping the alt text, title or link text:
+`![Logo](data:omitted)`. Use `-f html` to get the data.
+
 A table becomes a pipe table with the same rows and columns, on either path,
 and its cells keep their links and inline code:
 
