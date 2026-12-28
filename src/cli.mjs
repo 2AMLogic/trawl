@@ -329,28 +329,16 @@ export function parseArgs(argv) {
 		}
 		// Support --flag=value as well as --flag value.
 		const eq = arg.indexOf("=");
-		if (eq > -1) {
-			const key = arg.slice(0, eq);
-			if (!VALUED.has(key)) throw new Error(`Unknown option: ${key}`);
-			const value = arg.slice(eq + 1);
+		const key = eq > -1 ? arg.slice(0, eq) : arg;
+		if (VALUED.has(key)) {
+			const value = eq > -1 ? arg.slice(eq + 1) : argv[++i];
+			if (value === undefined) throw new Error(`${key} requires a value`);
 			if (key === "--scroll") {
 				(out.scrolls ??= []).push(value);
 			} else if (key === "--click" || key === "--then-wait") {
 				addClickArg(out, key, value);
 			} else {
 				out[key] = value;
-			}
-			continue;
-		}
-		if (VALUED.has(arg)) {
-			const value = argv[++i];
-			if (value === undefined) throw new Error(`${arg} requires a value`);
-			if (arg === "--scroll") {
-				(out.scrolls ??= []).push(value);
-			} else if (arg === "--click" || arg === "--then-wait") {
-				addClickArg(out, arg, value);
-			} else {
-				out[arg] = value;
 			}
 			continue;
 		}
@@ -374,7 +362,7 @@ export function parseArgs(argv) {
 			out[arg] = true;
 			continue;
 		}
-		throw new Error(`Unknown option: ${arg}`);
+		throw new Error(`Unknown option: ${key}`);
 	}
 	return out;
 }
