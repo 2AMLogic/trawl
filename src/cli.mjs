@@ -41,6 +41,7 @@ import {
 	DownloadError,
 	FORMATS,
 	WAIT_UNTIL,
+	framesOmittedNotice,
 	normalizeClickSteps,
 	normalizeScrollOptions,
 	render,
@@ -81,6 +82,10 @@ Options:
   -f, --format <fmt>       text | html | links | title | markdown (md)
                                                                (default: text)
       --no-readability     Skip article extraction for -f markdown
+      --include-frames     Also read the text of the page's visible iframes
+                            in -f text and -f markdown. Each frame's text
+                            follows the page's own under its URL or an inline
+                            frame label. By default stderr lists those frames
   -s, --selector <css>     Extract only this element
   -w, --wait-for <css>     Block until this selector appears
       --click <css>        Click the first match after load, before
@@ -358,6 +363,7 @@ export function parseArgs(argv) {
 			arg === "--ignore-robots" ||
 			arg === "--respect-robots" ||
 			arg === "--no-readability" ||
+			arg === "--include-frames" ||
 			arg === "--no-auth-check" ||
 			arg === "--no-pacing" ||
 			arg === "--ignore-cooldown" ||
@@ -520,6 +526,7 @@ export async function main(argv, deps = {}) {
 	const result = await (deps.render ?? render)(args._[0], {
 		format,
 		readability: !args["--no-readability"],
+		includeFrames: args["--include-frames"] === true,
 		selector: args["--selector"],
 		waitForSelector: args["--wait-for"],
 		...(click ? { click } : {}),
@@ -571,6 +578,16 @@ export async function main(argv, deps = {}) {
 			`trawl: performed ${plural(result.scrollsPerformed, "scroll")}\n`,
 		);
 	}
+	// Same for the frames the page shows but this output leaves out (#255):
+	// one line naming them and how to ask for their text, so stdout stays
+	// exactly the page's own content.
+	const framesNotice = framesOmittedNotice(result.framesOmitted, {
+		format,
+		includeFrames: args["--include-frames"] === true,
+		optIn: "--include-frames",
+		textFormats: "-f text or -f markdown",
+	});
+	if (framesNotice) process.stderr.write(`trawl: ${framesNotice}\n`);
 	if (args["--show-status"]) {
 		process.stderr.write(`${result.status} ${result.url}\n`);
 	}
