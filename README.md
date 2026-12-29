@@ -1042,7 +1042,7 @@ talked into pressing things on it.
 | Tool | Arguments |
 | --- | --- |
 | `fetch_page` | `url`, `format?` (`text`\|`html`\|`links`\|`title`\|`markdown`), `selector?`, `wait_for?`, `include_frames?`, `offset?`, `result_id?`, `wait_until?` (`load`\|`domcontentloaded`\|`networkidle`), `settle_ms?`, `timeout_ms?`, `scroll?`, `max_scrolls?`, `respect_robots?`, `http_auth?` (`{ username, password }`) |
-| `fetch_links` | `url`, `selector?`, `wait_until?` (`load`\|`domcontentloaded`\|`networkidle`), `settle_ms?`, `timeout_ms?`, `scroll?`, `max_scrolls?`, `respect_robots?`, `http_auth?` (`{ username, password }`) |
+| `fetch_links` | `url`, `selector?`, `offset?`, `result_id?`, `wait_until?` (`load`\|`domcontentloaded`\|`networkidle`), `settle_ms?`, `timeout_ms?`, `scroll?`, `max_scrolls?`, `respect_robots?`, `http_auth?` (`{ username, password }`) |
 
 `respect_robots` is a boolean and defaults to false: `robots.txt` is advisory.
 Set it to `true` for strict mode (see [Etiquette](#etiquette)).
@@ -1072,10 +1072,9 @@ list of `"bottom"` / CSS-selector steps and `max_scrolls` caps it at 3 by
 default — scrolling stays inside the one page load, and the result carries
 `_meta.scrollsPerformed` alongside the text. One reply carries at most 100,000
 characters of a result; set `TRAWL_MCP_MAX_CHARS` to change that budget. A
-longer page is read in parts (see [Long pages](#long-pages)), and a longer link
-list is cut after the last whole link, with a notice counting the links
-returned. A failed fetch comes back as a tool error — the server keeps serving. A
-URL that is a file download (see [Downloads](#downloads)) comes back as a tool
+longer page or link list is read in parts (see
+[Long pages and link lists](#long-pages-and-link-lists)). A failed fetch comes
+back as a tool error — the server keeps serving. A URL that is a file download (see [Downloads](#downloads)) comes back as a tool
 error too, naming the content type, the size when declared and how to fetch
 the file, so the agent can fetch it another way instead of
 retrying.
@@ -1107,9 +1106,9 @@ as content, never a tool error. The page text is unchanged and always first
 (`content[0]` is what the page said), and the notice is never cut by the
 character budget. A plain page returns a single content item.
 
-#### Long pages
+#### Long pages and link lists
 
-When what `fetch_page` extracts is longer than the budget, the first reply
+When what a tool extracts is longer than the budget, the first reply
 holds the start of it in `content[0]`, exactly as extracted, and a second item
 says how much there is and how to get more:
 
@@ -1119,8 +1118,8 @@ says how much there is and how to get more:
 
 Call again with the same arguments plus those two, and repeat until the notice
 says `this is the final part`. When all parts come from the same render,
-joining their `content[0]` values gives the extracted content exactly.
-trawl's own notices are never inside `content[0]`.
+joining their `content[0]` values gives the extracted page text exactly (link
+lists are joined as described below). trawl's own notices are never inside `content[0]`.
 The same facts are in `_meta.paging`:
 
 - `offset`: where this part starts.
@@ -1130,23 +1129,42 @@ The same facts are in `_meta.paging`:
   back short enough to need none.
 - `reloaded`: `true` if the page was fetched again to answer this call.
 
-A reply without `_meta.paging` holds the whole content. Offsets and lengths
-count UTF-16 code units (JavaScript's `String.length`), and a part never ends
-inside a surrogate pair, so it can be one unit short of the budget. `offset`
+A reply without `_meta.paging` holds the whole content. In page text, offsets
+and lengths count UTF-16 code units (JavaScript's `String.length`), and a part
+never ends inside a surrogate pair, so it can be one unit short of the budget.
+
+A link list, from `fetch_links` or `fetch_page` with `format: "links"`, is
+read by link instead. Each part holds as many whole `href<TAB>text` records as
+fit the budget, counting the newlines between them, so no URL is ever cut. A
+record whose text wraps onto further lines is still one link.
+
+```
+[trawl: links 0 to 812 of 2000. To read on, call `fetch_links` with the same arguments plus "offset": 812 and "result_id": "3f9c2a7b51d04e68" (offsets count links, starting at 0). …]
+```
+
+`offset`, `nextOffset` and `totalLength` count links, starting at 0, and a
+part ends just before `nextOffset`. Parts carry no newline at either end, so
+join their `content[0]` values with one to get the whole list. If the record
+at `offset` is longer than the budget on its own, the call is a tool error
+that gives its length: raise `TRAWL_MCP_MAX_CHARS` or narrow the list with
+`selector`.
+
+For both kinds of result, `offset`
 is a non-negative integer, `0` or omitted for a first read, and above `0` it
 needs a `result_id`. These are tool errors, and none of them fetches anything
 when the server can tell from the arguments or from the result it holds: an
 offset that is not a non-negative integer, or is past the end, or falls inside
-a surrogate pair; a malformed `result_id`; a `result_id` sent with arguments
-other than the ones it came from (so a result read with `http_auth` is only
-returned to a call with the same login); and a paging argument with
-`format: "links"`, even `offset: 0`. If a budget of 1 reaches a two-unit
-character, the tool error tells you to raise `TRAWL_MCP_MAX_CHARS`.
+a surrogate pair; a malformed `result_id`; and a `result_id` sent to another
+tool or with arguments other than the ones it came from (so a result read with
+`http_auth` is only returned to a call with the same login). If a budget of 1
+reaches a two-unit character, the tool error tells you to raise
+`TRAWL_MCP_MAX_CHARS`.
 
 **What is kept.** One server instance keeps at most 16 truncated results in
-memory. Their page content, final URLs and omitted iframe URLs or labels
-share a limit of 5,000,000 UTF-16 code units, with a minimum charge of one
-unit per frame label. Nothing is written to disk. The least recently read
+memory, page text and link lists together. Their content (for a link list, its
+records and the newlines between them), final URLs and omitted iframe URLs or
+labels share a limit of 5,000,000 UTF-16 code units, with a minimum charge of
+one unit per frame label. Nothing is written to disk. The least recently read
 result goes first when a new one needs room. A failed reload enters the cache
 only if the error gives a usable ID for reading the new page from the start.
 A continuation reads the kept page directly from memory, with the original
@@ -1164,10 +1182,8 @@ to read a consistent copy from the start. If the requested offset falls
 outside the new content or inside a surrogate pair, the tool error explains
 how to recover. When a result is too large to retain, each part needs a fresh
 render and the parts can differ. For a single snapshot, narrow the extraction
-with `selector` or raise `TRAWL_MCP_MAX_CHARS` enough to fit the whole page
-in one response.
-
-`fetch_links`, and `fetch_page` with `format: "links"`, are not read in parts.
+with `selector` or raise `TRAWL_MCP_MAX_CHARS` enough to fit the whole page or
+list in one response.
 
 Frames work as in the CLI (see [Iframes](#iframes)). A `fetch_page` result for
 `format` `text`, `markdown` or `html` carries `_meta.framesOmitted`, the list

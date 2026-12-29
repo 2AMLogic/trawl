@@ -22,22 +22,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **An MCP client can read the rest of a truncated page: `fetch_page`
-  `offset` and `result_id` (#271).** A truncated reply names the total length
-  and the exact next call. Joining parts from a retained result reproduces
-  the extracted content exactly. Lengths and offsets count UTF-16 code units,
-  and the same facts are in `_meta.paging`. The server holds up to 16 results
-  in memory. Page content, final URLs and omitted iframe URLs or labels share
-  a 5,000,000-unit limit. A retained continuation uses no render, request or
+- **An MCP client can read the rest of a truncated result: `offset` and
+  `result_id` on `fetch_page` (#271) and `fetch_links` (#278).** A truncated
+  reply names the total length and the exact next call, and the same facts are
+  in `_meta.paging`. Joining parts from a retained page reproduces the
+  extracted content exactly; lengths and offsets count UTF-16 code units. A
+  link list, from `fetch_links` or `fetch_page` with `format: "links"`, is
+  read by link: offsets are zero-based link indices, each part holds whole
+  `href<TAB>text` records, and joining the parts with newlines gives the whole
+  list. A single record longer than the budget is a tool error that gives its
+  length. A `result_id` answers only the tool and arguments it came from. The
+  server holds up to 16 results in memory. Content, final URLs
+  and omitted iframe URLs or labels share a 5,000,000-unit limit. A retained continuation uses no render, request or
   page-budget slot. A missing result is fetched again under the usual budget,
   pacing, cooldown and `robots.txt` rules. The reply flags the reload and
   gives a restart ID if it kept the new snapshot. For a result too large to
   retain, each part needs a fresh render and may differ.
-  **Changed for existing clients** — for every format but `links`, the
-  truncation notice is now a second content item with the load notices.
-  `content[0]` holds only page content. Link output still truncates at whole links.
-  `fetch_page` with `format: "links"` rejects paging arguments before rendering,
-  including an explicit `offset: 0`.
+  **Changed for existing clients** — the truncation notice is now a second
+  content item with the load notices, and `content[0]` holds only page content
+  or whole link records. A link list whose first record does not fit is now a
+  tool error, not an empty reply with a notice.
 - **Pages say when their iframes were not read, and can include them:
   `--include-frames`, `{ includeFrames: true }` and MCP `include_frames`
   (#255).** `-f text`, `-f markdown` and `-f html` read the page's own
@@ -194,10 +198,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   past the character budget, the server cut it at a fixed position, which
   could take the end off the last URL and leave one that still looked whole
   but was never on the page. The list is now cut after the last link that
-  fits whole, and the notice counts the links ("returning 3 of 10 links")
-  instead of advising a `fetch_links` caller to use `fetch_links`; when not
-  even the first link fits, only the notice comes back. A link whose text
-  runs over several lines counts once and is never cut mid-text. Truncated
+  fits whole, and the notice counts the links ("links 0 to 3 of 10") instead
+  of advising a `fetch_links` caller to use `fetch_links`; the rest can be
+  read with `offset` and `result_id` (#278, above). A link whose text runs
+  over several lines counts once and is never cut mid-text. Truncated
   page text no longer ends in half of a surrogate pair, such as an emoji
   split at the budget. Output within the budget, the default budget and
   `TRAWL_MCP_MAX_CHARS` are unchanged. Library callers of `render()` with

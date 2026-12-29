@@ -26,6 +26,7 @@ import {
 	callTool,
 	createResultStore,
 	createServer as createMcpServer,
+	linkPartEnd,
 	loadNotices,
 	maxChars,
 	partEnd,
@@ -814,17 +815,7 @@ function stubLinks(links) {
 	return async (url) => ({ body, links, status: 200, url });
 }
 
-// What a truncated result kept: everything before the blank line that sets
-// it apart from the notice.
-const keptOf = (out) => out.slice(0, out.indexOf("\n\n[trawl:"));
-
 const budget = (chars) => ({ TRAWL_MCP_MAX_CHARS: String(chars) });
-
-// The notice's two counts, matched across wherever its text happens to wrap.
-const truncatedTo = (chars, of, returned, links) =>
-	new RegExp(
-		`truncated to ${chars} of ${of} characters,\\s+returning ${returned} of ${links} links\\.`,
-	);
 
 const LINKS = [
 	"https://example.com/a\tA",
@@ -832,72 +823,49 @@ const LINKS = [
 	"https://example.com/c\tC",
 ];
 
-test("a long link list is cut after a whole link, and the notice counts links", async () => {
+test("a long link list is cut after a whole link, and the notice counts links apart from the content", async () => {
 	// Room for the first link and the start of the second's URL, where a cut
 	// at the limit left `https://example.com/repo` — an address that was
 	// never on the page.
-	const result = await callTool(
-		"fetch_links",
-		{ url: "https://example.com" },
-		{ render: stubLinks(LINKS), env: budget(LINKS[0].length + 10) },
-	);
-	const out = text(result);
-	const full = LINKS.join("\n");
-	assert.equal(result.isError, undefined);
-	// Every line kept is a line of the full output, and the cut is a record
-	// boundary: the first link, whole, and nothing of the second.
-	assert.equal(keptOf(out), LINKS[0]);
-	assert.ok(full.startsWith(keptOf(out)));
-	assert.match(out, truncatedTo(LINKS[0].length, full.length, 1, 3));
-	assert.match(out, /TRAWL_MCP_MAX_CHARS/);
-	assert.doesNotMatch(out, /fetch_links/);
+	for (const [name, args] of [["fetch_links", {}], ["fetch_page", { format: "links" }]]) {
+		const result = await callTool(
+			name,
+			{ url: "u", ...args },
+			{ render: stubLinks(LINKS), env: budget(LINKS[0].length + 10) },
+		);
+		assert.equal(result.isError, undefined, name);
+		assert.equal(text(result), LINKS[0], name);
+		const said = result.content[1].text;
+		assert.match(said, /^\[trawl: links 0 to 1 of 3\. To read on, call/, name);
+		assert.ok(said.includes(`call \`${name}\` with the same arguments plus "offset": 1 and "result_id": "`), said);
+		assert.match(said, /TRAWL_MCP_MAX_CHARS/, name);
+		assert.match(said, /selector/, name);
+		assert.doesNotMatch(said, name === "fetch_page" ? /fetch_links/ : /fetch_page/);
+		assert.deepEqual(result._meta.paging, {
+			offset: 0,
+			nextOffset: 1,
+			totalLength: 3,
+			resultId: result._meta.paging.resultId,
+			reloaded: false,
+		});
+		assert.match(result._meta.paging.resultId, /^[0-9a-f]{16}$/);
+	}
 });
 
-test("a link whose text wraps counts once and comes back whole or not at all", async () => {
-	const links = [
-		"https://example.com/a\tFirst line\nsecond line of the same link",
-		"https://example.com/b\tB",
-		"https://example.com/c\tC",
-	];
-
-	// Room for two links and the start of the third: two links, though the
-	// kept text runs to three lines.
-	const some = await callTool(
-		"fetch_links",
-		{ url: "u" },
-		{
-			render: stubLinks(links),
-			env: budget(links[0].length + 1 + links[1].length + 5),
-		},
-	);
-	assert.equal(keptOf(text(some)), `${links[0]}\n${links[1]}`);
-	assert.match(text(some), /returning 2 of 3 links/);
-
-	// Not even the first link fits: the notice, and no part of any link.
-	const none = await callTool(
-		"fetch_links",
-		{ url: "u" },
-		{ render: stubLinks(links), env: budget(links[0].length - 1) },
-	);
-	assert.match(
-		text(none),
-		/^\[trawl: output truncated to 0 of \d+ characters,\s+returning 0 of 3 links\./,
-	);
-	assert.doesNotMatch(text(none), /example\.com/);
+test("a part's budget counts the newlines between records, to the exact unit", async () => {
+	const two = LINKS[0].length + 1 + LINKS[1].length;
+	for (const [limit, expected] of [[two, 2], [two - 1, 1]]) {
+		const result = await callTool("fetch_links", { url: "u" }, { render: stubLinks(LINKS), env: budget(limit) });
+		assert.equal(text(result), LINKS.slice(0, expected).join("\n"), `limit ${limit}`);
+		assert.equal(result._meta.paging.nextOffset, expected, `limit ${limit}`);
+	}
+	assert.equal(linkPartEnd(LINKS, 0, two), 2);
+	assert.equal(linkPartEnd(LINKS, 0, two - 1), 1);
+	assert.equal(linkPartEnd(LINKS, 1, LINKS[1].length - 1), 1);
+	assert.equal(linkPartEnd([], 0, 1), 0);
 });
 
-test("fetch_page with format links gets the same whole-link cut", async () => {
-	const result = await callTool(
-		"fetch_page",
-		{ url: "https://example.com", format: "links" },
-		{ render: stubLinks(LINKS), env: budget(LINKS[0].length + 10) },
-	);
-	assert.equal(keptOf(text(result)), LINKS[0]);
-	assert.match(text(result), /returning 1 of 3 links/);
-	assert.doesNotMatch(text(result), /fetch_links/);
-});
-
-test("a link list that arrived without its records is cut after a whole line", async () => {
+test("a link list that arrived without its records is read a whole line at a time", async () => {
 	const result = await callTool(
 		"fetch_links",
 		{ url: "u" },
@@ -906,8 +874,8 @@ test("a link list that arrived without its records is cut after a whole line", a
 			env: budget(LINKS[0].length + 10),
 		},
 	);
-	assert.equal(keptOf(text(result)), LINKS[0]);
-	assert.match(text(result), /returning 1 of 3 links/);
+	assert.equal(text(result), LINKS[0]);
+	assert.equal(result._meta.paging.totalLength, 3);
 });
 
 test("truncated page text never ends in half a surrogate pair", async () => {
@@ -1010,14 +978,18 @@ const joined = (parts) => parts.map(text).join("");
 const OVERSIZED =
 	"  lead \n\n[trawl: not a notice]\n\t\u{1F642}ab\u{1F642}\u{1F642} tail  \n\n";
 
-test("fetch_page advertises offset and result_id; fetch_links does not", () => {
-	const [page, links] = TOOLS.map((t) => t.inputSchema.properties);
-	assert.equal(page.offset.type, "integer");
-	assert.equal(page.offset.minimum, 0);
-	assert.match(page.offset.description, /UTF-16 code units/);
-	assert.equal(page.result_id.type, "string");
-	assert.equal(links.offset, undefined);
-	assert.equal(links.result_id, undefined);
+test("both tools advertise offset and result_id", () => {
+	for (const tool of TOOLS) {
+		const { offset, result_id } = tool.inputSchema.properties;
+		assert.equal(offset.type, "integer", tool.name);
+		assert.equal(offset.minimum, 0, tool.name);
+		assert.equal(result_id.type, "string", tool.name);
+		assert.equal(result_id.pattern, "^[0-9a-f]{16}$", tool.name);
+	}
+	const [page, links] = TOOLS.map((t) => t.inputSchema.properties.offset.description);
+	assert.match(page, /UTF-16 code units/);
+	assert.match(page, /format "links".*zero-based index/);
+	assert.match(links, /zero-based index/);
 });
 
 test("following the advertised positions reproduces the content exactly, from one render", async () => {
@@ -1292,18 +1264,6 @@ test("invalid continuation inputs are tool errors, before any render", async () 
 	});
 });
 
-test("fetch_page rejects paging arguments on link output before rendering", async () => {
-	const render = changingRender();
-	await withMcp({ render }, async (call) => {
-		for (const paging of [{ offset: 0 }, { offset: 4 }, { result_id: "0123456789abcdef" }]) {
-			const result = await call({ url: "u", format: "links", ...paging });
-			assert.equal(result.isError, true);
-			assert.match(text(result), /do not apply to format "links"/);
-		}
-		assert.equal(render.calls.length, 0);
-	});
-});
-
 test("a budget too small for the next character is an error, not a position that repeats", async () => {
 	const render = changingRender(() => "a\u{1F642}b");
 	await withMcp({ render, env: budget(1) }, async (call) => {
@@ -1434,6 +1394,266 @@ test("against a real page, the parts add up to the whole text", opts, async () =
 		});
 	} finally {
 		await site.close();
+	}
+});
+
+// --- reading the rest of a truncated link list (#278) -----------------------
+
+const LINK_CALLS = [
+	["fetch_links", {}],
+	["fetch_page", { format: "links" }],
+];
+
+// Records of uneven length, some wrapping onto further lines.
+const MANY = [
+	"https://example.com/a\tA",
+	"https://example.com/b\tFirst line\nsecond line\n\nfourth",
+	"https://example.com/c\t",
+	"https://example.com/d\t[trawl: not a notice] \u{1F642}",
+	"https://example.com/e\tEpsilon",
+	"https://example.com/f\tF",
+];
+const LONGEST = Math.max(...MANY.map((r) => r.length));
+
+// A link render whose list changes on every call, or per `listFor`.
+function changingLinks(listFor = (n) => MANY.map((r) => `${r}${n}`)) {
+	const calls = [];
+	const fn = async (url, options) => {
+		calls.push({ url, options });
+		const links = listFor(calls.length, options);
+		return { body: links.join("\n"), links, status: 200, url };
+	};
+	fn.calls = calls;
+	return fn;
+}
+
+test("following a link list's advertised positions returns every record in order, from one render", async () => {
+	const body = MANY.join("\n");
+	for (const [name, args] of LINK_CALLS) {
+		for (let limit = LONGEST; limit <= body.length; limit++) {
+			const render = changingLinks(() => MANY);
+			await withMcp({ render, env: budget(limit) }, async (call) => {
+				const parts = await readAll((a) => call(a, name), { url: "u", ...args });
+				assert.equal(parts.map(text).join("\n"), body, `${name}, limit ${limit}`);
+				if (limit === body.length) {
+					assert.equal(parts[0].content.length, 1);
+					assert.equal(parts[0]._meta.paging, undefined);
+					return;
+				}
+				let offset = 0;
+				for (const [i, part] of parts.entries()) {
+					const last = i === parts.length - 1;
+					const end = linkPartEnd(MANY, offset, limit);
+					assert.equal(text(part), MANY.slice(offset, end).join("\n"));
+					assert.ok(text(part).length <= limit);
+					assert.deepEqual(part._meta.paging, {
+						offset,
+						nextOffset: last ? null : end,
+						totalLength: MANY.length,
+						resultId: parts[0]._meta.paging.resultId,
+						reloaded: false,
+					});
+					assert.match(part.content[1].text, new RegExp(`^\\[trawl: links ${offset} to ${end} of ${MANY.length}[.:]`));
+					assert.equal(/this is the final part/.test(part.content[1].text), last);
+					offset = end;
+				}
+				assert.equal(offset, MANY.length);
+			});
+			assert.equal(render.calls.length, 1, `${name}, limit ${limit}`);
+		}
+	}
+});
+
+test("a link too long for the budget is an error naming its length, not a skipped or cut record", async () => {
+	const links = ["x://a\tshort", `x://b\t${"long ".repeat(20)}`, "x://c\tC"];
+	for (const [name, args] of LINK_CALLS) {
+		const render = changingLinks(() => links);
+		await withMcp({ render, env: budget(20) }, async (call) => {
+			const first = await call({ url: "u", ...args }, name);
+			assert.equal(text(first), links[0]);
+			const stuck = await call({ url: "u", ...args, ...advertised(first) }, name);
+			assert.equal(stuck.isError, true);
+			assert.match(text(stuck), new RegExp(`too small for the link at offset 1, whose record is ${links[1].length} .*TRAWL_MCP_MAX_CHARS|TRAWL_MCP_MAX_CHARS.*offset 1, whose record is ${links[1].length} `));
+			assert.doesNotMatch(text(stuck), /x:\/\/|"offset"/);
+			// The snapshot is untouched: the records after it can still be read.
+			const after = await call({ url: "u", ...args, ...advertised(first), offset: 2 }, name);
+			assert.equal(text(after), links[2]);
+		});
+		assert.equal(render.calls.length, 1);
+		const none = await callTool(name, { url: "u", ...args }, { render, env: budget(5) });
+		assert.equal(none.isError, true);
+		assert.match(text(none), new RegExp(`TRAWL_MCP_MAX_CHARS is 5, too small .* offset 0, whose record is ${links[0].length} `));
+	}
+});
+
+test("invalid link continuation inputs are tool errors, before any render", async () => {
+	for (const [name, args] of LINK_CALLS) {
+		const render = changingLinks(() => LINKS);
+		await withMcp({ render, env: budget(LINKS[1].length) }, async (call) => {
+			const url = "u";
+			const next = advertised(await call({ url, ...args }, name));
+			const cases = [
+				[{ offset: -1 }, /non-negative integer/],
+				[{ offset: 1.5 }, /non-negative integer/],
+				[{ offset: "1" }, /non-negative integer/],
+				[{ offset: 1 }, /needs the "result_id"/],
+				[{ result_id: "nope" }, /16 hex digits/],
+				[{ result_id: "0123456789ABCDEF" }, /16 hex digits/],
+				[{ result_id: 7 }, /16 hex digits/],
+				[{ ...next, offset: LINKS.length }, /past the end: the list is 3 links long/],
+				[{ ...next, offset: 99 }, /past the end/],
+			];
+			for (const [extra, expected] of cases) {
+				const result = await call({ url, ...args, ...extra }, name);
+				assert.equal(result.isError, true, JSON.stringify(extra));
+				assert.match(text(result), expected);
+			}
+			const plain = await call({ url, ...args, offset: 0, result_id: null }, name);
+			assert.equal(text(plain), LINKS[0]);
+			assert.equal(render.calls.length, 2);
+		});
+	}
+});
+
+test("an empty link list reads at offset zero, with or without a result_id", async () => {
+	for (const [name, args] of LINK_CALLS) {
+		const render = changingLinks(() => []);
+		const plain = await callTool(name, { url: "u", ...args, offset: 0 }, { render, env: budget(1) });
+		assert.deepEqual(plain.content, [{ type: "text", text: "" }]);
+		const gone = await callTool(
+			name,
+			{ url: "u", ...args, offset: 0, result_id: "0123456789abcdef" },
+			{ render, env: budget(1) },
+		);
+		assert.equal(gone.isError, undefined);
+		assert.equal(text(gone), "");
+		assert.match(gone.content[1].text, /reload: .*may differ[^]*links 0 to 0 of 0: this is the final part/);
+		assert.deepEqual(gone._meta.paging, {
+			offset: 0,
+			nextOffset: null,
+			totalLength: 0,
+			resultId: null,
+			reloaded: true,
+		});
+	}
+});
+
+test("a link result_id answers only the tool and arguments it came from, without rendering or echoing a login", async () => {
+	const render = changingLinks(() => LINKS);
+	const url = "https://example.com/";
+	const http_auth = { username: "u", password: "right" };
+	await withMcp({ render, env: budget(LINKS[1].length) }, async (call) => {
+		for (const [i, [name, args]] of LINK_CALLS.entries()) {
+			const [otherName, otherArgs] = LINK_CALLS[1 - i];
+			const base = { url, ...args, http_auth };
+			const next = advertised(await call(base, name));
+			const renders = render.calls.length;
+			const cases = [
+				[{ url, ...otherArgs, http_auth }, otherName],
+				[{ url, http_auth }, "fetch_page"],
+				[{ url, http_auth, format: "markdown" }, "fetch_page"],
+				[{ ...base, url: `${url}other` }, name],
+				[{ ...base, selector: "#a" }, name],
+				[{ url, ...args }, name],
+				[{ ...base, http_auth: { username: "u", password: "wrong" } }, name],
+				[{ ...base, http_auth: { username: "v", password: "right" } }, name],
+			];
+			for (const [other, tool] of cases) {
+				const result = await call({ ...other, ...next }, tool);
+				assert.equal(result.isError, true, `${tool} ${JSON.stringify(other)}`);
+				assert.match(text(result), /different arguments/);
+				assert.doesNotMatch(JSON.stringify(result), /right|wrong|example\.com/);
+			}
+			assert.equal(render.calls.length, renders);
+			assert.equal(text(await call({ ...base, ...next }, name)), LINKS[1]);
+		}
+		// A page-text ID is no more use to a link list.
+		const page = advertised(await call({ url }, "fetch_page"));
+		for (const [name, args] of LINK_CALLS) {
+			const result = await call({ url, ...args, ...page }, name);
+			assert.match(text(result), /different arguments/);
+		}
+	});
+	assert.equal(render.calls.length, 3);
+});
+
+test("link lists and page text share the retained-result limit, and a dropped list is fetched again", async () => {
+	for (const [name, args] of LINK_CALLS) {
+		const render = changingLinks();
+		const results = createResultStore({ maxResults: 1 });
+		await withMcp({ render, env: budget(LONGEST + 1), results }, async (call) => {
+			const first = advertised(await call({ url: "a", ...args }, name));
+			await call({ url: "b" }, "fetch_page");
+			const gone = await call({ url: "a", ...args, ...first }, name);
+			assert.equal(render.calls.length, 3);
+			assert.equal(gone.isError, undefined);
+			assert.equal(text(gone).split("\t")[0], "https://example.com/b");
+			assert.match(gone.content[1].text, /^\[trawl: reload: .*may differ/);
+			assert.equal(gone._meta.paging.reloaded, true);
+			assert.notEqual(gone._meta.paging.resultId, first.result_id);
+			const restart = /"offset": 0 with "result_id": "([0-9a-f]{16})"/.exec(notice(gone));
+			assert.equal(restart?.[1], gone._meta.paging.resultId);
+			const copy = await readAll((a) => call(a, name), { url: "a", ...args, offset: 0, result_id: restart[1] });
+			assert.equal(copy.map(text).join("\n"), MANY.map((r) => `${r}3`).join("\n"));
+			assert.equal(render.calls.length, 3);
+		});
+	}
+});
+
+test("a reload whose new link list ends before the offset gives recovery advice", async () => {
+	const unknown = { offset: 4, result_id: "0123456789abcdef" };
+	for (const [name, args] of LINK_CALLS) {
+		// The new list is still too long for one reply: restart from its ID.
+		const render = changingLinks(() => LINKS);
+		await withMcp({ render, env: budget(LINKS[1].length) }, async (call) => {
+			const result = await call({ url: "u", ...args, ...unknown }, name);
+			assert.equal(result.isError, true);
+			assert.match(text(result), /fetched again.*past the end: the list is 3 links long/);
+			const again = /"offset": 0 with "result_id": "([0-9a-f]{16})"/.exec(text(result));
+			const start = await call({ url: "u", ...args, offset: 0, result_id: again[1] }, name);
+			assert.equal(text(start), LINKS[0]);
+		});
+		assert.equal(render.calls.length, 1);
+
+		// The new list fits: there is nothing to restart from.
+		const fits = await callTool(name, { url: "u", ...args, ...unknown }, { render, env: {} });
+		assert.equal(fits.isError, true);
+		assert.match(text(fits), /fetched again.*past the end.*fits in one response/);
+
+		// The new list's first link is over the budget as well.
+		const results = createResultStore();
+		const stuck = await callTool(name, { url: "u", ...args, ...unknown }, { render, env: budget(5), results });
+		assert.equal(stuck.isError, true);
+		assert.match(text(stuck), /fetched again.*past the end.*TRAWL_MCP_MAX_CHARS is 5/);
+		assert.doesNotMatch(text(stuck), /"result_id"/);
+	}
+});
+
+test("the retention limit counts a link list's records, separators and URL", async () => {
+	const url = "https://example.com/redirected";
+	const size = LINKS.join("\n").length + url.length;
+	for (const maxChars of [size - 1, size]) {
+		let calls = 0;
+		const render = async () => {
+			calls++;
+			return { body: LINKS.join("\n"), links: LINKS, url };
+		};
+		const results = createResultStore({ maxChars });
+		await withMcp({ render, env: budget(LINKS[1].length), results }, async (call) => {
+			const first = await call({ url }, "fetch_links");
+			const second = await call({ url, ...advertised(first) }, "fetch_links");
+			assert.equal(text(second), LINKS[1]);
+			assert.equal(second._meta.paging.reloaded, maxChars < size);
+			assert.equal(calls, maxChars < size ? 2 : 1);
+			if (maxChars < size) {
+				for (const message of [notice(first), notice(second)]) {
+					assert.match(message, /too large to keep/);
+					assert.match(message, /each part.*render/i);
+					assert.match(message, /selector/);
+					assert.match(message, /TRAWL_MCP_MAX_CHARS.*whole list in one response/);
+				}
+			}
+		});
 	}
 });
 
@@ -1587,20 +1807,17 @@ test("negative control: a plain 200 with no redirect and no fallback is yesterda
 test("the notice is not charged to the character budget, nor cut by it", async () => {
 	const requested = "https://example.com/missing";
 	for (const name of BOTH_TOOLS) {
-		const result = await callTool(name, { url: requested }, { render: stubResult({ body: "z".repeat(500), status: 404 }), env: budget(10) });
-		// The budget fell on the page text alone (no link fits in 10)...
-		assert.equal(text(result).startsWith("z".repeat(10)), name === "fetch_page", name);
-		assert.match(
-			name === "fetch_page" ? notice(result) : text(result),
-			/truncated to \d+ of 500 characters/,
-			name,
-		);
-		// ...and the notice came through whole, long past the budget. For
-		// page text the line naming the part comes first.
+		// Lines of ten, so that one whole link fits the budget of ten.
+		const body = Array(50).fill("z".repeat(10)).join("\n");
+		const result = await callTool(name, { url: requested }, { render: stubResult({ body, status: 404 }), env: budget(10) });
+		// The budget fell on the content alone...
+		assert.equal(text(result), "z".repeat(10), name);
+		// ...and the notice came through whole, long past the budget. The
+		// line naming the part comes first.
 		const whole = loadNotices({ requested, status: 404, url: requested, waitUntilFallback: null }).join("\n");
 		assert.ok(whole.length > 10);
 		const lines = notice(result).split("\n");
-		assert.equal(lines.slice(name === "fetch_page" ? 1 : 0).join("\n"), whole, name);
+		assert.equal(lines.slice(1).join("\n"), whole, name);
 	}
 });
 
