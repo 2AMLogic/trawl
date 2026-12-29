@@ -6,23 +6,30 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
-import { mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
-import { AuthRejectedError, BlockedError } from "../src/render.mjs";
+import { AuthRejectedError, BlockedError, render } from "../src/render.mjs";
+import { createBudgetStore, HOURLY_BUDGET, parseRecord } from "../src/budget.mjs";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import {
 	DEFAULT_MAX_CHARS,
 	TOOLS,
 	MAX_WAIT_MS,
+	RETAINED_MAX_CHARS,
+	RETAINED_MAX_RESULTS,
 	WAIT_UNTIL,
 	callTool,
+	createResultStore,
+	createServer as createMcpServer,
 	loadNotices,
 	maxChars,
+	partEnd,
 	renderOptionsFor,
-	truncate,
 } from "../src/mcp.mjs";
 import { DEFAULT_MAX_SCROLLS, WAIT_UNTIL as RENDER_WAIT_UNTIL } from "../src/render.mjs";
 import {
@@ -734,17 +741,21 @@ test("fetch_page and fetch_links read a page behind HTTP Basic auth with http_au
 // --- truncation -------------------------------------------------------------
 
 test("leaves a body inside the budget alone", () => {
-	assert.equal(truncate("short", 100), "short");
-	assert.equal(truncate("exact", 5), "exact");
+	assert.equal(partEnd("short", 0, 100), 5);
+	assert.equal(partEnd("exact", 0, 5), 5);
 });
 
-test("truncates with a notice naming both lengths", () => {
-	const out = truncate("x".repeat(50), 10);
-	assert.ok(out.startsWith("x".repeat(10)));
-	assert.ok(!out.includes("x".repeat(11)));
-	assert.match(out, /truncated to 10 of 50 characters/);
-	assert.match(out, /TRAWL_MCP_MAX_CHARS/);
-	assert.match(out, /fetch_links/);
+test("truncates with a notice naming both lengths", async () => {
+	const result = await callTool(
+		"fetch_page",
+		{ url: "u" },
+		{ render: stubRender("x".repeat(50)), env: { TRAWL_MCP_MAX_CHARS: "10" } },
+	);
+	assert.equal(text(result), "x".repeat(10));
+	const said = result.content[1].text;
+	assert.match(said, /truncated to 10 of 50 characters/);
+	assert.match(said, /TRAWL_MCP_MAX_CHARS/);
+	assert.match(said, /fetch_links/);
 });
 
 test("maxChars defaults, honours the env override, and rejects garbage", () => {
@@ -765,7 +776,8 @@ test("a body over budget comes back truncated, not cut silently", async () => {
 		{ render: stubRender("y".repeat(500)), env: { TRAWL_MCP_MAX_CHARS: "20" } },
 	);
 	assert.equal(result.isError, undefined);
-	assert.match(text(result), /truncated to 20 of 500 characters/);
+	assert.equal(text(result), "y".repeat(20));
+	assert.match(result.content[1].text, /truncated to 20 of 500 characters/);
 });
 
 test("an embedded image no longer pushes markdown page text past the budget", opts, async () => {
@@ -782,10 +794,12 @@ test("an embedded image no longer pushes markdown page text past the budget", op
 			);
 
 		// The markup is over the budget only because of the image.
-		assert.match(text(await fetch("html")), /\[trawl: output truncated/);
+		assert.match((await fetch("html")).content[1].text, /truncated to 500 of /);
 
-		const markdown = text(await fetch("markdown"));
-		assert.doesNotMatch(markdown, /truncated|iVBOR/);
+		const result = await fetch("markdown");
+		assert.equal(result.content.length, 1, "nothing was truncated");
+		const markdown = text(result);
+		assert.doesNotMatch(markdown, /iVBOR/);
 		assert.match(markdown, /!\[Logo\]\(data:omitted\)/);
 		assert.match(markdown, /The last line of the page\.$/);
 	} finally {
@@ -907,14 +921,16 @@ test("truncated page text never ends in half a surrogate pair", async () => {
 	// The limit lands between the two halves of an emoji, and on a low half
 	// that had no high half to begin with.
 	for (const body of ["ab\u{1F600}cd", "ab\uDE00cd"]) {
-		const out = text(await over(body, 3));
-		assert.ok(
-			out.startsWith(`ab\n\n[trawl: output truncated to 2 of ${body.length} characters.`),
+		const result = await over(body, 3);
+		assert.equal(text(result), "ab");
+		assert.match(
+			result.content[1].text,
+			new RegExp(`^\\[trawl: output truncated to 2 of ${body.length} characters\\.`),
 		);
 	}
 
 	// A pair that fits is kept whole.
-	assert.ok(text(await over("ab\u{1F600}cd", 4)).startsWith("ab\u{1F600}\n\n"));
+	assert.equal(text(await over("ab\u{1F600}cd", 4)), "ab\u{1F600}");
 });
 
 test("output within the budget comes back as is, from both tools", async () => {
@@ -935,6 +951,489 @@ test("output within the budget comes back as is, from both tools", async () => {
 			{ render, env: budget(body.length) },
 		);
 		assert.equal(text(result), body, name);
+	}
+});
+
+// --- reading the rest of a truncated page (#271) ----------------------------
+
+// A render stub whose page changes on every call, so content from memory and
+// content from a fresh render cannot pass for each other.
+function changingRender(bodyFor = (n) => `${n}`.repeat(25)) {
+	const calls = [];
+	const fn = async (url, options) => {
+		calls.push({ url, options });
+		return { body: bodyFor(calls.length, options), status: 200, url };
+	};
+	fn.calls = calls;
+	return fn;
+}
+
+// One `trawl mcp` server instance, driven through a real MCP client.
+async function withMcp(options, run) {
+	const server = await createMcpServer(options);
+	const client = new Client({ name: "test", version: "0" });
+	const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+	await server.connect(serverSide);
+	await client.connect(clientSide);
+	try {
+		await run((args, name = "fetch_page") => client.callTool({ name, arguments: args }));
+	} finally {
+		await client.close();
+	}
+}
+
+// The next call as the reply spells it out to a client that reads only text.
+function advertised(result) {
+	const m = /"offset": (\d+) and "result_id": "([0-9a-f]{16})"/.exec(result.content[1]?.text ?? "");
+	return m && { offset: Number(m[1]), result_id: m[2] };
+}
+
+// Follow the advertised positions from a first read to the final part.
+async function readAll(call, args) {
+	const parts = [await call(args)];
+	let next = advertised(parts[0]);
+	while (next) {
+		const part = await call({ ...args, ...next });
+		assert.ok(!part.isError, part.content[0].text);
+		parts.push(part);
+		const after = advertised(part);
+		if (after) assert.ok(after.offset > next.offset, "the position must advance");
+		next = after;
+	}
+	return parts;
+}
+
+const joined = (parts) => parts.map(text).join("");
+
+// Whitespace at the cuts, blank lines, text that looks like trawl's own
+// notice, and emoji that cross a nominal cut.
+const OVERSIZED =
+	"  lead \n\n[trawl: not a notice]\n\t\u{1F642}ab\u{1F642}\u{1F642} tail  \n\n";
+
+test("fetch_page advertises offset and result_id; fetch_links does not", () => {
+	const [page, links] = TOOLS.map((t) => t.inputSchema.properties);
+	assert.equal(page.offset.type, "integer");
+	assert.equal(page.offset.minimum, 0);
+	assert.match(page.offset.description, /UTF-16 code units/);
+	assert.equal(page.result_id.type, "string");
+	assert.equal(links.offset, undefined);
+	assert.equal(links.result_id, undefined);
+});
+
+test("following the advertised positions reproduces the content exactly, from one render", async () => {
+	for (let limit = 2; limit <= OVERSIZED.length; limit++) {
+		const render = changingRender(() => OVERSIZED);
+		await withMcp({ render, env: budget(limit) }, async (call) => {
+			const parts = await readAll(call, { url: "https://example.com/" });
+			assert.equal(joined(parts), OVERSIZED, `limit ${limit}`);
+			let offset = 0;
+			for (const [i, part] of parts.entries()) {
+				const last = i === parts.length - 1;
+				assert.ok(text(part).length <= limit);
+				// Neither end of a part is half of a character.
+				assert.doesNotMatch(text(part), /^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/);
+				if (limit < OVERSIZED.length) {
+					const end = offset + text(part).length;
+					assert.deepEqual(part._meta.paging, {
+						offset,
+						nextOffset: last ? null : end,
+						totalLength: OVERSIZED.length,
+						resultId: parts[0]._meta.paging.resultId,
+						reloaded: false,
+					});
+					assert.equal(/this is the final part/.test(part.content[1].text), last);
+					offset = end;
+				}
+			}
+		});
+		assert.equal(render.calls.length, 1, `limit ${limit}`);
+	}
+});
+
+test("a read that fits is unchanged: one item and no paging", async () => {
+	const result = await callTool("fetch_page", { url: "u" }, { render: stubRender("abc"), env: budget(3) });
+	assert.deepEqual(result.content, [{ type: "text", text: "abc" }]);
+	assert.equal(result._meta.paging, undefined);
+});
+
+test("a continuation carries the first read's load metadata and notices", async () => {
+	let calls = 0;
+	const render = async (url) => {
+		calls++;
+		return {
+			body: "0123456789",
+			status: 404,
+			url: `${url}moved`,
+			waitUntilFallback: { from: "networkidle", to: "domcontentloaded" },
+			scrollsPerformed: 2,
+			framesOmitted: ["https://example.com/frame"],
+		};
+	};
+	await withMcp({ render, env: budget(4) }, async (call) => {
+		const [first, second] = await readAll(call, { url: "https://example.com/" });
+		const { paging: _a, ...meta } = first._meta;
+		const { paging: _b, ...later } = second._meta;
+		assert.deepEqual(later, meta);
+		const loadLines = (r) => r.content[1].text.split("\n").slice(1);
+		assert.equal(loadLines(first).length, 4);
+		assert.deepEqual(loadLines(second), loadLines(first));
+	});
+	assert.equal(calls, 1);
+});
+
+test("interleaved reads of one URL with different options each return their own content", async () => {
+	const render = changingRender((n, o) => `${o.selector ?? "body"}:${n}:`.repeat(4));
+	await withMcp({ render, env: budget(7) }, async (call) => {
+		const url = "https://example.com/";
+		const variants = [{ url }, { url, selector: "#a" }, { url, selector: "#b" }, { url }];
+		const firsts = [];
+		for (const args of variants) firsts.push(await call(args));
+		for (const [i, args] of variants.entries()) {
+			const parts = [firsts[i]];
+			for (let next = advertised(parts[0]); next; next = advertised(parts.at(-1))) {
+				parts.push(await call({ ...args, ...next }));
+			}
+			assert.equal(joined(parts), `${args.selector ?? "body"}:${i + 1}:`.repeat(4));
+		}
+	});
+	assert.equal(render.calls.length, 4);
+});
+
+test("a result_id answers only the arguments it came from, so a login's content stays with the login", async () => {
+	const render = changingRender((n, o) => (o.httpAuth ? "secret".repeat(5) : "public".repeat(5)));
+	const url = "https://example.com/";
+	const http_auth = { username: "u", password: "right" };
+	await withMcp({ render, env: budget(6) }, async (call) => {
+		const next = advertised(await call({ url, http_auth }));
+		for (const args of [
+			{ url },
+			{ url, http_auth: { username: "u", password: "wrong" } },
+			{ url, http_auth: { username: "v", password: "right" } },
+			{ url: `${url}other`, http_auth },
+			{ url, http_auth, selector: "#a" },
+			{ url, http_auth, format: "markdown" },
+		]) {
+			for (const offset of [0, next.offset]) {
+				const result = await call({ ...args, ...next, offset });
+				assert.equal(result.isError, true, JSON.stringify(args));
+				assert.doesNotMatch(JSON.stringify(result), /secret|right/);
+				assert.match(text(result), /different arguments/);
+			}
+		}
+		assert.equal(render.calls.length, 1);
+		// An explicit false is the call that omitted it.
+		const same = await call({ url, http_auth, respect_robots: false, include_frames: false, ...next });
+		assert.equal(text(same), "secret");
+	});
+	assert.equal(render.calls.length, 1);
+});
+
+test("another server instance does not hold the result, and renders it anew", async () => {
+	const render = changingRender();
+	let next;
+	await withMcp({ render, env: budget(10) }, async (call) => {
+		next = advertised(await call({ url: "u" }));
+	});
+	await withMcp({ render, env: budget(10) }, async (call) => {
+		const result = await call({ url: "u", ...next });
+		assert.equal(text(result), "2".repeat(10));
+		assert.equal(result._meta.paging.reloaded, true);
+	});
+});
+
+test("the retained-result limit drops the least recently read, and reading on then reloads and says so", async () => {
+	assert.equal(RETAINED_MAX_RESULTS, 16);
+	assert.equal(RETAINED_MAX_CHARS, 5_000_000);
+	const render = changingRender((n) => String.fromCharCode(64 + n).repeat(25));
+	await withMcp({ render, env: budget(10) }, async (call) => {
+		const ids = [];
+		const read = async (i) => ids.push(advertised(await call({ url: `u${i}` })));
+		for (let i = 0; i < RETAINED_MAX_RESULTS; i++) await read(i);
+		// Reading the oldest makes the second oldest the one to go.
+		assert.equal(text(await call({ url: "u0", ...ids[0] })), "A".repeat(10));
+		await read(RETAINED_MAX_RESULTS);
+		assert.equal((await call({ url: "u0", ...ids[0] }))._meta.paging.reloaded, false);
+		assert.equal(render.calls.length, RETAINED_MAX_RESULTS + 1);
+
+		const gone = await call({ url: "u1", ...ids[1] });
+		assert.equal(render.calls.length, RETAINED_MAX_RESULTS + 2);
+		assert.ok(!gone.isError);
+		assert.equal(text(gone), "R".repeat(10));
+		assert.match(gone.content[1].text, /^\[trawl: reload: .*may differ/);
+		assert.equal(gone._meta.paging.reloaded, true);
+		assert.notEqual(gone._meta.paging.resultId, ids[1].result_id);
+		const restart = /"offset": 0 with "result_id": "([0-9a-f]{16})"/.exec(notice(gone));
+		assert.equal(restart?.[1], gone._meta.paging.resultId);
+		const copy = await readAll(call, { url: "u1", offset: 0, result_id: restart[1] });
+		assert.equal(joined(copy), "R".repeat(25));
+		// The reload is retained in turn, so its own parts cost nothing more.
+		const rest = await call({ url: "u1", ...advertised(gone) });
+		assert.equal(text(rest), "R".repeat(5));
+		assert.equal(rest._meta.paging.reloaded, false);
+		assert.equal(render.calls.length, RETAINED_MAX_RESULTS + 2);
+	});
+});
+
+test("the retention limit includes the final URL and every omitted frame label", async () => {
+	const body = "abcdef";
+	const url = "https://example.com/redirected";
+	const framesOmitted = ["https://example.com/frame", "inline frame 2"];
+	const size = body.length + url.length + framesOmitted.join("").length;
+
+	for (const maxChars of [body.length, size - 1, size]) {
+		let calls = 0;
+		const render = async () => {
+			calls++;
+			return { body, url, framesOmitted };
+		};
+		const results = createResultStore({ maxChars });
+		await withMcp({ render, env: budget(3), results }, async (call) => {
+			const first = await call({ url });
+			const last = await call({ url, ...advertised(first) });
+			assert.equal(text(last), "def");
+			assert.equal(last._meta.paging.reloaded, maxChars < size);
+			assert.equal(calls, maxChars < size ? 2 : 1);
+		});
+	}
+});
+
+test("evicting a result frees its full size and keeps the more recently read result", async () => {
+	// Each entry costs 26 units (25 body + 1 URL), so exactly two fit.
+	const render = changingRender();
+	const results = createResultStore({ maxChars: 52 });
+	await withMcp({ render, env: budget(10), results }, async (call) => {
+		const a = advertised(await call({ url: "a" }));
+		const b = advertised(await call({ url: "b" }));
+		assert.equal(text(await call({ url: "a", ...a })), "1".repeat(10));
+		const c = advertised(await call({ url: "c" }));
+		assert.equal(text(await call({ url: "a", ...a })), "1".repeat(10));
+		assert.equal(text(await call({ url: "c", ...c })), "3".repeat(10));
+		assert.equal(render.calls.length, 3);
+		assert.equal((await call({ url: "b", ...b }))._meta.paging.reloaded, true);
+		assert.equal(render.calls.length, 4);
+	});
+});
+
+test("a result too large to retain explains how to get a consistent copy", async () => {
+	const render = changingRender((n) => String(n).repeat(12));
+	const results = createResultStore({ maxChars: 10 });
+	await withMcp({ render, env: budget(3), results }, async (call) => {
+		const parts = await readAll(call, { url: "u" });
+		assert.equal(joined(parts), "111222333444");
+		assert.equal(render.calls.length, 4);
+		const invalid = await call({ url: "u", offset: 20, result_id: parts[0]._meta.paging.resultId });
+		assert.equal(invalid.isError, true);
+		for (const message of [...parts.map(notice), text(invalid)]) {
+			assert.match(message, /too large to keep/);
+			assert.match(message, /each part.*(?:render|fetch)/i);
+			assert.match(message, /selector/);
+			assert.match(message, /TRAWL_MCP_MAX_CHARS.*(?:whole|entire|one response)/);
+			assert.doesNotMatch(message, /call again without "offset" and "result_id"/i);
+		}
+	});
+});
+
+test("a failed read with no usable result ID preserves the cached page", async () => {
+	const render = changingRender((n) => n === 1 ? "abc" : "🙂xy");
+	const results = createResultStore({ maxResults: 1 });
+	await withMcp({ render, env: budget(1), results }, async (call) => {
+		const a = advertised(await call({ url: "a" }));
+		for (const args of [{}, { offset: 99, result_id: "0123456789abcdef" }]) {
+			const failed = await call({ url: "b", ...args });
+			assert.equal(failed.isError, true);
+			assert.match(text(failed), /TRAWL_MCP_MAX_CHARS/);
+			assert.equal(text(await call({ url: "a", ...a })), "b");
+		}
+		assert.equal(render.calls.length, 3);
+	});
+});
+
+test("rejected continuations leave the least recently read result first for eviction", async () => {
+	const render = changingRender(() => "ab🙂cd");
+	const results = createResultStore({ maxResults: 2 });
+	await withMcp({ render, env: budget(1), results }, async (call) => {
+		const a = advertised(await call({ url: "a" }));
+		const b = advertised(await call({ url: "b" }));
+		for (const args of [{ selector: "other" }, { offset: 99 }, { offset: 3 }, { offset: 2 }]) {
+			assert.equal((await call({ url: "a", ...a, ...args })).isError, true);
+		}
+		await call({ url: "c" });
+		assert.equal((await call({ url: "b", ...b }))._meta.paging.reloaded, false);
+		assert.equal(render.calls.length, 3);
+		assert.equal((await call({ url: "a", ...a }))._meta.paging.reloaded, true);
+	});
+});
+
+test("invalid continuation inputs are tool errors, before any render", async () => {
+	const render = changingRender(() => "ab\u{1F642}cdefgh");
+	await withMcp({ render, env: budget(4) }, async (call) => {
+		const url = "https://example.com/";
+		const next = advertised(await call({ url }));
+		const cases = [
+			[{ offset: -1 }, /non-negative integer/],
+			[{ offset: 1.5 }, /non-negative integer/],
+			[{ offset: "4" }, /non-negative integer/],
+			[{ offset: 4 }, /needs the "result_id"/],
+			[{ result_id: "nope" }, /16 hex digits/],
+			[{ result_id: 7 }, /16 hex digits/],
+			[{ ...next, offset: 10 }, /past the end: the content is 10 characters/],
+			[{ ...next, offset: 3 }, /inside a character/],
+		];
+		for (const [args, expected] of cases) {
+			const result = await call({ url, ...args });
+			assert.equal(result.isError, true, JSON.stringify(args));
+			assert.match(text(result), expected);
+		}
+		assert.equal(render.calls.length, 1);
+		// Nulls and a zero offset are a plain first read.
+		const plain = await call({ url, offset: null, result_id: null });
+		assert.equal(text(plain), "ab\u{1F642}");
+		assert.equal(text(await call({ url, offset: 0 })), "ab\u{1F642}");
+	});
+});
+
+test("fetch_page rejects paging arguments on link output before rendering", async () => {
+	const render = changingRender();
+	await withMcp({ render }, async (call) => {
+		for (const paging of [{ offset: 0 }, { offset: 4 }, { result_id: "0123456789abcdef" }]) {
+			const result = await call({ url: "u", format: "links", ...paging });
+			assert.equal(result.isError, true);
+			assert.match(text(result), /do not apply to format "links"/);
+		}
+		assert.equal(render.calls.length, 0);
+	});
+});
+
+test("a budget too small for the next character is an error, not a position that repeats", async () => {
+	const render = changingRender(() => "a\u{1F642}b");
+	await withMcp({ render, env: budget(1) }, async (call) => {
+		const first = await call({ url: "u" });
+		assert.equal(text(first), "a");
+		const stuck = await call({ url: "u", ...advertised(first) });
+		assert.equal(stuck.isError, true);
+		assert.match(text(stuck), /TRAWL_MCP_MAX_CHARS is 1, too small .* offset 1.* at least 2/);
+		assert.doesNotMatch(text(stuck), /"offset"/);
+	});
+});
+
+test("an unpaired surrogate neither stalls nor gets lost", () => {
+	for (const body of ["ab\uDE00cd", "ab\uD800cd", "\uDE00\uDE00\uD800"]) {
+		for (let limit = 1; limit <= body.length; limit++) {
+			let out = "";
+			for (let at = 0; at < body.length; ) {
+				const end = partEnd(body, at, limit);
+				assert.ok(end > at, `limit ${limit} at ${at}`);
+				out += body.slice(at, end);
+				at = end;
+			}
+			assert.equal(out, body);
+		}
+	}
+});
+
+test("a reload whose new content ends before the offset says so and keeps what it fetched", async () => {
+	const render = changingRender((n) => (n === 1 ? "a".repeat(30) : "b".repeat(15)));
+	await withMcp(
+		{ render, env: budget(10), results: createResultStore({ maxResults: 1 }) },
+		async (call) => {
+			const id = advertised(await call({ url: "u" })).result_id;
+			// A server that never held it: the same id shape, nothing behind it.
+			const gone = id.replace(/./, id[0] === "0" ? "1" : "0");
+			const result = await call({ url: "u", offset: 20, result_id: gone });
+			assert.equal(result.isError, true);
+			assert.match(text(result), /fetched again.*past the end: the content is 15/);
+			const again = /"offset": 0 with "result_id": "([0-9a-f]{16})"/.exec(text(result));
+			const start = await call({ url: "u", offset: 0, result_id: again[1] });
+			assert.equal(text(start), "b".repeat(10));
+			assert.equal(render.calls.length, 2);
+		},
+	);
+});
+
+test("a reload whose render fails is an ordinary tool error", async () => {
+	let calls = 0;
+	const render = async () => {
+		calls++;
+		throw new Error("boom");
+	};
+	const result = await callTool(
+		"fetch_page",
+		{ url: "u", offset: 5, result_id: "0123456789abcdef" },
+		{ render, env: {} },
+	);
+	assert.equal(calls, 1);
+	assert.equal(result.isError, true);
+	assert.equal(text(result), "trawl: boom");
+});
+
+// The real renderer's admission (cooldown, then budget) with no browser and no
+// network: it reserves the slot and then fails at browser resolution, which
+// stands in for a finished load.
+test("a retained continuation uses no page-budget slot; a reload is budgeted like any render", async () => {
+	const stateDir = mkdtempSync(path.join(tmpdir(), "trawl-mcp-budget-"));
+	const origin = "https://example.test";
+	const budgetStore = createBudgetStore({ stateDir });
+	const attempts = () =>
+		parseRecord(readFileSync(budgetStore.statePathFor(origin), "utf8")).attempts.length;
+	const admitted = async (url, options) => {
+		try {
+			await render(url, {
+				...options,
+				stateDir,
+				pacing: false,
+				executablePath: path.join(stateDir, "no-such-chrome"),
+				fetch: async () => new Response("User-agent: *\nAllow: /\n"),
+			});
+		} catch (err) {
+			if (!/Chromium binary not found/.test(err.message)) throw err;
+			return { body: "0123456789", status: 200, url };
+		}
+		assert.fail("expected the render to stop at browser resolution");
+	};
+	await withMcp({ render: admitted, env: budget(4) }, async (call) => {
+		const url = `${origin}/page`;
+		const next = advertised(await call({ url }));
+		assert.equal(attempts(), 1);
+		assert.equal(text(await call({ url, ...next })), "4567");
+		assert.equal(attempts(), 1);
+
+		// A reload takes a slot.
+		const unknown = { offset: 4, result_id: "0123456789abcdef" };
+		assert.equal((await call({ url, ...unknown }))._meta.paging.reloaded, true);
+		assert.equal(attempts(), 2);
+
+		// Exhaust the hour: the retained result still reads, a reload is refused.
+		mkdirSync(budgetStore.dir, { recursive: true });
+		const now = Date.now();
+		writeFileSync(
+			budgetStore.statePathFor(origin),
+			JSON.stringify({
+				version: 1,
+				attempts: Array.from({ length: HOURLY_BUDGET }, (_, i) => now - (HOURLY_BUDGET - i)),
+			}),
+		);
+		assert.equal(text(await call({ url, ...next })), "4567");
+		const refused = await call({ url, ...unknown });
+		assert.equal(refused.isError, true);
+		assert.match(text(refused), /used its hourly budget/);
+		assert.equal(attempts(), HOURLY_BUDGET);
+	});
+});
+
+test("against a real page, the parts add up to the whole text", opts, async () => {
+	const site = await serve({
+		"/": `<meta charset="utf-8"><pre>${"line \u{1F642} of the page\n".repeat(200)}</pre>`,
+	});
+	try {
+		const url = `${site.origin}/`;
+		const whole = text(await callTool("fetch_page", { url }, { env: {} }));
+		await withMcp({ env: budget(997) }, async (call) => {
+			const parts = await readAll(call, { url });
+			assert.ok(parts.length > 3);
+			assert.equal(joined(parts), whole);
+		});
+	} finally {
+		await site.close();
 	}
 });
 
@@ -1089,12 +1588,19 @@ test("the notice is not charged to the character budget, nor cut by it", async (
 	const requested = "https://example.com/missing";
 	for (const name of BOTH_TOOLS) {
 		const result = await callTool(name, { url: requested }, { render: stubResult({ body: "z".repeat(500), status: 404 }), env: budget(10) });
-		// The budget fell on the page text alone...
-		assert.match(text(result), /truncated to \d+ of 500 characters/, name);
-		// ...and the notice came through whole, long past the budget.
+		// The budget fell on the page text alone (no link fits in 10)...
+		assert.equal(text(result).startsWith("z".repeat(10)), name === "fetch_page", name);
+		assert.match(
+			name === "fetch_page" ? notice(result) : text(result),
+			/truncated to \d+ of 500 characters/,
+			name,
+		);
+		// ...and the notice came through whole, long past the budget. For
+		// page text the line naming the part comes first.
 		const whole = loadNotices({ requested, status: 404, url: requested, waitUntilFallback: null }).join("\n");
 		assert.ok(whole.length > 10);
-		assert.equal(notice(result), whole, name);
+		const lines = notice(result).split("\n");
+		assert.equal(lines.slice(name === "fetch_page" ? 1 : 0).join("\n"), whole, name);
 	}
 });
 
@@ -1316,7 +1822,8 @@ test("the frame notice is not charged to the character budget, nor cut by it", a
 		{ url: "https://example.com/" },
 		{ render: stubResult({ body: "z".repeat(500), framesOmitted: FRAMES }), env: budget(10) },
 	);
-	assert.match(text(result), /truncated to \d+ of 500 characters/);
+	assert.equal(text(result), "z".repeat(10));
+	assert.match(notice(result), /truncated to 10 of 500 characters/);
 	const whole = loadNotices({
 		requested: "https://example.com/",
 		status: 200,
@@ -1325,7 +1832,7 @@ test("the frame notice is not charged to the character budget, nor cut by it", a
 		framesOmitted: FRAMES,
 		format: "text",
 	}).join("\n");
-	assert.equal(notice(result), whole);
+	assert.equal(notice(result).split("\n").slice(1).join("\n"), whole);
 	assert.ok(whole.length > 10);
 });
 
