@@ -1,7 +1,9 @@
 // HTML to Markdown, for `-f markdown`. Turndown does the conversion; this
 // module pins its options and adds what it lacks: tables, which its defaults
-// reduce to one paragraph per cell (#254), and code blocks from a `<pre>`
-// that does not start with `<code>`, which they escape as prose (#268).
+// reduce to one paragraph per cell (#254), code blocks from a `<pre>` that
+// does not start with `<code>`, which they escape as prose (#268), and
+// superscripts, subscripts, strikethrough and task checkboxes, which they
+// reduce to plain text (#269).
 
 import TurndownService from "turndown";
 
@@ -95,12 +97,74 @@ function codeSpan(text) {
 	return `${delimiter}${space}${text}${space}${delimiter}`;
 }
 
+// Text for an inline HTML `<code>`, with punctuation encoded so Markdown
+// reads it literally.
+const literal = (text) => text.replace(/[\p{P}\p{S}]/gu, (c) => `&#${c.codePointAt(0)};`);
+
 // A backtick span preserves backslashes literally. Before a pipe, adding a
 // table escape can leave an even run that GFM readers split. Use inline HTML
-// for this case, encoding punctuation so the code stays literal.
-function htmlCode(text) {
-	const literal = text.replace(/[\p{P}\p{S}]/gu, (c) => `&#${c.codePointAt(0)};`);
-	return `<code>${literal}</code>`;
+// for this case.
+const htmlCode = (text) => `<code>${literal(text)}</code>`;
+
+const STRIKE = "del, s, strike";
+const MARKED = `sup, sub, ${STRIKE}`;
+
+// A backtick span cannot hold a superscript, subscript or struck text, so code
+// with one is written as inline HTML that keeps those elements.
+function markedCode(node, link) {
+	return Array.from(node.childNodes, (child) => {
+		if (child.nodeType === 3) return literal(child.nodeValue.replace(/[\r\n]+/g, " "));
+		if (child.nodeType !== 1) return "";
+		const inner = markedCode(child, link);
+		if (child.localName === "a" && child.getAttribute("href")) return link(inner, child);
+		if (!child.matches(MARKED)) return inner;
+		const tag = child.matches(STRIKE) ? "del" : child.localName;
+		return `<${tag}>${inner}</${tag}>`;
+	}).join("");
+}
+
+// `content` between HTML tags, which GFM renders. Block content gets the tags
+// on lines of their own, so the Markdown between them is still read.
+function inTag(tag, content) {
+	const inner = content.trim();
+	if (!inner) return content;
+	return content.includes("\n\n")
+		? `\n\n<${tag}>\n\n${inner}\n\n</${tag}>\n\n`
+		: `<${tag}>${inner}</${tag}>`;
+}
+
+// `~~content~~`, or `<del>` where tildes would not parse: around blocks, next
+// to other struck text or a tilde (three or more at the start of a line open a
+// code fence).
+function strikethrough(content, node) {
+	// The outer element already strikes this text.
+	if (node.parentNode.closest(STRIKE)) return content;
+	const inner = content.trim();
+	if (!inner) return content;
+	// Punctuation beside a word (Was~~$5~~) cannot open a delimiter
+	// run. Check both ends, including tildes just outside the element.
+	const before = node.previousSibling?.textContent ?? "";
+	const after = node.nextSibling?.textContent ?? "";
+	const tildes = !content.includes("\n\n") && !inner.includes("~") &&
+		!node.previousSibling?.matches?.(STRIKE) &&
+		!before.endsWith("~") && !after.startsWith("~") &&
+		!(/\S$/u.test(before) && /^[\p{P}\p{S}]/u.test(inner)) &&
+		!(/^\S/u.test(after) && /[\p{P}\p{S}]$/u.test(inner));
+	return tildes ? `~~${inner}~~` : inTag("del", content);
+}
+
+// "x" or " " for a list item with a checkbox of its own, else undefined. A
+// checkbox in a nested list or a table belongs to that, not to this item.
+// render.mjs records the live state on the item, as markup only has the
+// initial one and Readability removes inputs.
+function taskState(li, article) {
+	const recorded = li.getAttribute("data-trawl-task");
+	if (article && recorded !== null) return recorded === "x" ? "x" : " ";
+	const box = Array.from(li.getElementsByTagName("input")).find(
+		(input) => input.getAttribute("type")?.toLowerCase() === "checkbox" &&
+			input.closest("li, table") === li,
+	);
+	return box && (box.hasAttribute("checked") ? "x" : " ");
 }
 
 // A cell's content on one line. A pipe table cell cannot hold a line break
@@ -205,7 +269,7 @@ function tableMarkdown(table, converted, selectedRows) {
 	return [title, body].filter(Boolean).join("\n\n");
 }
 
-export function markdownConverter(selectedRows) {
+export function markdownConverter(selectedRows, article = false) {
 	// Turndown's defaults are setext headings and 4-space-indented code; both
 	// lose information the moment output is re-parsed, so pin the ATX/fenced
 	// forms every Markdown consumer expects.
@@ -214,10 +278,26 @@ export function markdownConverter(selectedRows) {
 		codeBlockStyle: "fenced",
 		bulletListMarker: "-",
 	});
+	const { listItem, inlineLink } = turndown.options.rules;
+	turndown.addRule("taskItem", {
+		filter: (node) => node.nodeName === "LI" && taskState(node, article) !== undefined,
+		replacement: (content, li, options) => {
+			const text = content.replace(/^\s+/, "");
+			// A list, fence, table, quote or heading has to start its own line.
+			const block = /^(?:- |\d+\. |```|\||>|#{1,6} )/.test(text);
+			const task = `[${taskState(li, article)}]${block ? "\n\n" : " "}${text}`;
+			return listItem.replacement(task, li, options);
+		},
+	});
 	turndown.addRule("tableCodeWithBackslashPipe", {
 		filter: (node) => node.nodeName === "CODE" && node.parentNode.nodeName !== "PRE"
 			&& node.textContent.includes("\\|") && node.closest("td, th"),
 		replacement: (_content, node) => htmlCode(node.textContent),
+	});
+	turndown.addRule("markedCode", {
+		filter: (node) => node.nodeName === "CODE" && node.parentNode.nodeName !== "PRE"
+			&& node.querySelector(MARKED),
+		replacement: (_content, node) => `<code>${markedCode(node, inlineLink.replacement)}</code>`,
 	});
 	// Turndown's own rule fences only a `<pre>` whose first child is `<code>`,
 	// and reads only that child. This one reads the whole block.
@@ -246,6 +326,14 @@ export function markdownConverter(selectedRows) {
 	turndown.addRule("inlineAroundPre", {
 		filter: (node) => !node.isBlock && node.getElementsByTagName("pre").length > 0,
 		replacement: (content) => `\n\n${content}\n\n`,
+	});
+	turndown.addRule("superAndSubscript", {
+		filter: ["sup", "sub"],
+		replacement: (content, node) => inTag(node.localName, content),
+	});
+	turndown.addRule("strikethrough", {
+		filter: ["del", "s", "strike"],
+		replacement: strikethrough,
 	});
 	// Turndown visits children first. Save each replacement before it joins
 	// the cells, so nested tables need only one conversion per descendant.
