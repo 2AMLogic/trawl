@@ -2106,6 +2106,116 @@ test("against a real page, fetch_page reports the frames it left out, and includ
 	}
 });
 
+// --- no_readability (#287) --------------------------------------------------
+
+test("fetch_page advertises an optional boolean no_readability; fetch_links does not", async () => {
+	const server = await createMcpServer({ render: stubRender() });
+	const client = new Client({ name: "test", version: "0" });
+	const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+	await server.connect(serverSide);
+	await client.connect(clientSide);
+	try {
+		const { tools } = await client.listTools();
+		const [page, links] = tools.map((t) => t.inputSchema);
+		assert.equal(page.properties.no_readability.type, "boolean");
+		assert.ok(!page.required.includes("no_readability"));
+		assert.equal(links.properties.no_readability, undefined);
+	} finally {
+		await client.close();
+	}
+});
+
+test("no_readability maps onto readability: false only when true", () => {
+	const bare = renderOptionsFor("fetch_page", { url: "u" });
+	assert.ok(!("readability" in bare.options));
+	for (const given of [false, null]) {
+		assert.deepEqual(renderOptionsFor("fetch_page", { url: "u", no_readability: given }), bare);
+	}
+	const { options } = renderOptionsFor("fetch_page", { url: "u", no_readability: true });
+	assert.equal(options.readability, false);
+});
+
+test("fetch_links ignores no_readability, even an invalid one", () => {
+	for (const given of [true, "true"]) {
+		const { options } = renderOptionsFor("fetch_links", { url: "u", no_readability: given });
+		assert.ok(!("readability" in options));
+	}
+});
+
+test("a non-boolean no_readability is a tool error that never reaches render", async () => {
+	const render = stubRender();
+	for (const no_readability of ["true", "false", 0, 1, {}]) {
+		const result = await callTool("fetch_page", { url: "u", no_readability }, { render, env: {} });
+		assert.equal(result.isError, true, JSON.stringify(no_readability));
+		assert.match(text(result), /"no_readability" must be a boolean/);
+	}
+	assert.equal(render.calls.length, 0);
+});
+
+test("a result_id keeps to the no_readability setting it was read with", async () => {
+	const render = changingRender((n, o) => (o.readability === false ? "whole-page" : "article-only"));
+	const url = "https://example.com/";
+	const enabled = [{ no_readability: true }];
+	const defaults = [{}, { no_readability: false }, { no_readability: null }];
+	await withMcp({ render, env: budget(6) }, async (call) => {
+		for (const [same, other, body] of [
+			[defaults, enabled, "article-only"],
+			[enabled, defaults, "whole-page"],
+		]) {
+			for (const startedWith of same) {
+				const first = await call({ url, format: "markdown", ...startedWith });
+				const next = advertised(first);
+				const rendered = render.calls.length;
+				for (const extra of other) {
+					const result = await call({ url, format: "markdown", ...extra, ...next });
+					assert.equal(result.isError, true, JSON.stringify(extra));
+					assert.match(text(result), /different arguments/);
+				}
+				for (const extra of same) {
+					const result = await call({ url, format: "markdown", ...extra, ...next });
+					assert.equal(result.isError, undefined, JSON.stringify(extra));
+					assert.equal(text(first) + text(result), body);
+				}
+				assert.equal(render.calls.length, rendered);
+			}
+		}
+	});
+});
+
+// An article Readability extracts, with page chrome around it that it drops.
+const CHROME_PAGE = `<!doctype html><title>Chrome fixture</title>
+<nav><a href="https://example.com/nav">Site navigation</a></nav>
+<main id="scope">
+<aside class="sidebar">Sidebar index</aside>
+<article><h1>Heading</h1>
+<p>${"A sentence of article prose, long enough for Readability to keep it. ".repeat(12)}</p>
+<p>Main content marker.</p></article>
+</main>
+<footer>Footer chrome</footer>`;
+
+test("against a real page, no_readability keeps what Readability drops, within the selector", opts, async () => {
+	const url = fixtureUrl(CHROME_PAGE, "chrome.html");
+	const read = async (extra) => {
+		const result = await callTool("fetch_page", { url, format: "markdown", ...extra });
+		assert.equal(result.isError, undefined, text(result));
+		return text(result);
+	};
+	const omitted = await read({});
+	assert.equal(await read({ no_readability: false }), omitted);
+	assert.match(omitted, /Main content marker/);
+	assert.doesNotMatch(omitted, /Site navigation|Sidebar index|Footer chrome/);
+
+	const whole = await read({ no_readability: true });
+	for (const marker of [/Site navigation/, /Sidebar index/, /Main content marker/, /Footer chrome/]) {
+		assert.match(whole, marker);
+	}
+
+	const scoped = await read({ no_readability: true, selector: "#scope" });
+	assert.match(scoped, /Sidebar index/);
+	assert.match(scoped, /Main content marker/);
+	assert.doesNotMatch(scoped, /Site navigation|Footer chrome/);
+});
+
 // --- error translation ------------------------------------------------------
 
 test("a render failure becomes a tool error, not a throw", async () => {
