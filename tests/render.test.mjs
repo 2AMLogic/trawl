@@ -1103,24 +1103,47 @@ test("a directly selected data image keeps its Markdown marker and alt text", op
 	assert.equal(ordinary.body, "");
 });
 
+test("a directly selected XHTML data image keeps its Markdown marker and alt text", opts, async () => {
+	const site = await serve({
+		"/page": (_req, res) => {
+			res.writeHead(200, { "content-type": "application/xhtml+xml" });
+			res.end(`<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Logo</title></head>
+				<body><p>Before <img id="logo" src="data:image/svg+xml,%3Csvg/%3E"
+					alt="Logo" title="Company logo" /> after.</p></body></html>`);
+		},
+	});
+	try {
+		const { body } = await render(`${site.origin}/page`, {
+			format: "markdown", readability: false, selector: "#logo",
+		});
+		assert.equal(body, '![Logo](data:omitted "Company logo")');
+	} finally {
+		await site.close();
+	}
+});
+
 test("keeps a small inline image that Readability would take for a placeholder", opts, async () => {
-	// Under 133 base64 characters, with an image filename in the alt text.
+	// A valid 1×1 GIF below Readability's 133-character placeholder threshold.
 	const pixel = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
 	const url = fixtureUrl(`<!doctype html><title>Small image</title><body><article>
 		<p>${PROSE.repeat(3)}</p>
 		<p>Before <img src="${pixel}" alt="Company logo (brand.png)"> after.</p>
-		<p><img src="${pixel}" alt="Lazy chart" data-src="https://example.com/chart.png"></p>
+		<p>Logo <img src="${pixel}" alt="Mark" title="brand.png"> here.</p>
+		<p>Stamp <img src="${pixel}" alt="Seal" srcset="seal@2x.png 2x"> here.</p>
+		<p><img src="${pixel}" alt="Credit" data-caption="credit.png"></p>
+		<p><img src="${pixel}" alt="Lazy chart" data-src="chart.png" data-lazy="true" title="sales.png"></p>
 		<p>${PROSE.repeat(2)}</p>
 		</article></body>`, "small-inline-image.html");
 
 	for (const readability of [true, false]) {
 		const { body } = await render(url, { format: "markdown", readability });
 		assert.ok(body.includes("Before ![Company logo (brand.png)](data:omitted) after."), body);
-		if (readability) {
-			// A placeholder still gives way to the source it stands in for.
-			assert.match(body, /^# Small image\n/);
-			assert.ok(body.includes("![Lazy chart](https://example.com/chart.png)"), body);
-		}
+		assert.ok(body.includes('Logo ![Mark](data:omitted "brand.png") here.'), body);
+		assert.ok(body.includes("Stamp ![Seal](data:omitted) here."), body);
+		assert.ok(body.includes("![Credit](data:omitted)"), body);
+		const chart = readability ? new URL("chart.png", url).href : "data:omitted";
+		assert.ok(body.includes(`![Lazy chart](${chart} "sales.png")`), body);
+		if (readability) assert.match(body, /^# Small image\n/);
 	}
 });
 
