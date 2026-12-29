@@ -284,8 +284,10 @@ GFM renders, and a link inside one stays a Markdown link. `<del>`, `<s>` and
 whole paragraphs, or text with a `~` of its own). A list item with a checkbox
 starts with `[x]` or `[ ]`: the box's state when the page is read, not the
 `checked` attribute it was written with. Inline code containing any of these
-elements is written as `<code>` with the tags inside; a `<pre>` block keeps
-its text only. Formatting done with CSS alone is not detected.
+elements is written as `<code>` with the tags and links inside. A `<pre>` block
+keeps its text only. Selecting a task item or a superscript, subscript or
+struck element directly with `--selector` keeps its notation. Formatting done
+with CSS alone is not detected.
 
 A table becomes a pipe table with the same rows and columns, on either path,
 and its cells keep their links and inline code:

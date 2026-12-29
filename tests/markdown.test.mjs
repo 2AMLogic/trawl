@@ -345,6 +345,26 @@ test("struck text stays struck where tildes would not parse", () => {
 	assert.equal(md(`<p>a<del><img></del>b</p>`), "ab");
 });
 
+test("neighboring text cannot open a fence or leave literal strike delimiters", () => {
+	for (const [before, value, after] of [["~", "5", " days"], ["Was", "$5", " USD"], ["", "5", "~"]]) {
+		const body = md(`<p>${before}<del>${value}</del>${after}</p><p>Next paragraph</p>`);
+		const doc = domino.createDocument(marked.parse(body));
+		assert.equal(doc.querySelector("del")?.textContent, value, body);
+		assert.equal(doc.querySelector("p + p")?.textContent, "Next paragraph", body);
+	}
+});
+
+test("a footnote inside inline code keeps its destination", () => {
+	const body = md(`<code>x<sup><a href="#fn">1</a></sup></code>`);
+	const link = domino.createDocument(marked.parse(body)).querySelector("code sup a");
+	assert.equal(link?.getAttribute("href"), "#fn", body);
+	assert.equal(link.textContent, "1");
+});
+
+test("a page attribute alone cannot mark a task", () => {
+	assert.equal(md(`<ul><li data-trawl-task="x">Ordinary</li></ul>`), "-   Ordinary");
+});
+
 test("inline code with a superscript or struck text keeps both", () => {
 	const body = md(`<p><code>x<sup>2</sup> <s>*a*</s> a|b</code></p>`);
 	const code = domino.createDocument(marked.parse(body)).querySelector("code");

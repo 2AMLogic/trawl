@@ -16,7 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `<strike>` (a `<del>` tag where tildes would not parse), and `[x]` or `[ ]`
   before a list item with a checkbox, from the box's live `checked` state —
   with and without Readability, in table cells and in included frames. Inline
-  code containing these elements becomes a `<code>` tag. `-f text` and
+  code containing these elements becomes a `<code>` tag and keeps footnote
+  links. Directly selected tasks and marks keep their notation. `-f text` and
   `-f html` are unchanged.
 
 ### Added

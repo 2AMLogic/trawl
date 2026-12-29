@@ -111,11 +111,12 @@ const MARKED = `sup, sub, ${STRIKE}`;
 
 // A backtick span cannot hold a superscript, subscript or struck text, so code
 // with one is written as inline HTML that keeps those elements.
-function markedCode(node) {
+function markedCode(node, link) {
 	return Array.from(node.childNodes, (child) => {
 		if (child.nodeType === 3) return literal(child.nodeValue.replace(/[\r\n]+/g, " "));
 		if (child.nodeType !== 1) return "";
-		const inner = markedCode(child);
+		const inner = markedCode(child, link);
+		if (child.localName === "a" && child.getAttribute("href")) return link(inner, child);
 		if (!child.matches(MARKED)) return inner;
 		const tag = child.matches(STRIKE) ? "del" : child.localName;
 		return `<${tag}>${inner}</${tag}>`;
@@ -140,8 +141,15 @@ function strikethrough(content, node) {
 	if (node.parentNode.closest(STRIKE)) return content;
 	const inner = content.trim();
 	if (!inner) return content;
+	// Punctuation beside a word (Was~~$5~~) cannot open a delimiter
+	// run. Check both ends, including tildes just outside the element.
+	const before = node.previousSibling?.textContent ?? "";
+	const after = node.nextSibling?.textContent ?? "";
 	const tildes = !content.includes("\n\n") && !inner.includes("~") &&
-		!node.previousSibling?.matches?.(STRIKE);
+		!node.previousSibling?.matches?.(STRIKE) &&
+		!before.endsWith("~") && !after.startsWith("~") &&
+		!(/\S$/u.test(before) && /^[\p{P}\p{S}]/u.test(inner)) &&
+		!(/^\S/u.test(after) && /[\p{P}\p{S}]$/u.test(inner));
 	return tildes ? `~~${inner}~~` : inTag("del", content);
 }
 
@@ -149,9 +157,9 @@ function strikethrough(content, node) {
 // checkbox in a nested list or a table belongs to that, not to this item.
 // render.mjs records the live state on the item, as markup only has the
 // initial one and Readability removes inputs.
-function taskState(li) {
+function taskState(li, article) {
 	const recorded = li.getAttribute("data-trawl-task");
-	if (recorded !== null) return recorded === "x" ? "x" : " ";
+	if (article && recorded !== null) return recorded === "x" ? "x" : " ";
 	const box = Array.from(li.getElementsByTagName("input")).find(
 		(input) => input.getAttribute("type")?.toLowerCase() === "checkbox" &&
 			input.closest("li, table") === li,
@@ -261,7 +269,7 @@ function tableMarkdown(table, converted, selectedRows) {
 	return [title, body].filter(Boolean).join("\n\n");
 }
 
-export function markdownConverter(selectedRows) {
+export function markdownConverter(selectedRows, article = false) {
 	// Turndown's defaults are setext headings and 4-space-indented code; both
 	// lose information the moment output is re-parsed, so pin the ATX/fenced
 	// forms every Markdown consumer expects.
@@ -270,14 +278,14 @@ export function markdownConverter(selectedRows) {
 		codeBlockStyle: "fenced",
 		bulletListMarker: "-",
 	});
-	const { listItem } = turndown.options.rules;
+	const { listItem, inlineLink } = turndown.options.rules;
 	turndown.addRule("taskItem", {
-		filter: (node) => node.nodeName === "LI" && taskState(node) !== undefined,
+		filter: (node) => node.nodeName === "LI" && taskState(node, article) !== undefined,
 		replacement: (content, li, options) => {
 			const text = content.replace(/^\s+/, "");
 			// A list, fence, table, quote or heading has to start its own line.
 			const block = /^(?:- |\d+\. |```|\||>|#{1,6} )/.test(text);
-			const task = `[${taskState(li)}]${block ? "\n\n" : " "}${text}`;
+			const task = `[${taskState(li, article)}]${block ? "\n\n" : " "}${text}`;
 			return listItem.replacement(task, li, options);
 		},
 	});
@@ -289,7 +297,7 @@ export function markdownConverter(selectedRows) {
 	turndown.addRule("markedCode", {
 		filter: (node) => node.nodeName === "CODE" && node.parentNode.nodeName !== "PRE"
 			&& node.querySelector(MARKED),
-		replacement: (_content, node) => `<code>${markedCode(node)}</code>`,
+		replacement: (_content, node) => `<code>${markedCode(node, inlineLink.replacement)}</code>`,
 	});
 	// Turndown's own rule fences only a `<pre>` whose first child is `<code>`,
 	// and reads only that child. This one reads the whole block.

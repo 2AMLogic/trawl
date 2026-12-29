@@ -3448,7 +3448,7 @@ const taskList = (name) => `<ul>
 	<li><input type="checkbox" class="off" checked> ${name} switched off</li>
 	<li><input type="checkbox" class="on"> ${name} switched on</li>
 	<li><input type="checkbox" checked style="display: none"> ${name} styled box</li>
-	<li>${name} ordinary</li>
+	<li data-trawl-task="x">${name} ordinary</li>
 </ul>`;
 
 const flipBoxes = (root) => `for (const box of ${root}.querySelectorAll(".off")) box.checked = false;
@@ -3499,6 +3499,26 @@ test("a --selector without Readability reports live checkbox state", opts, async
 	assert.equal(await read("article > ul"), taskLines("Loose").join("\n"));
 	assert.ok((await read("#marks")).includes(MARKED_ROW));
 	assert.ok((await read("#marks tbody tr")).includes(MARKED_ROW));
+});
+
+test("a directly selected task or mark keeps its notation", opts, async () => {
+	const url = fixtureUrl(MARKED_ARTICLE, "selected-marks.html");
+	const read = async (selector) =>
+		(await render(url, { format: "markdown", readability: false, selector })).body;
+	assert.equal(await read("article > ul > li"), taskLines("Loose").join("\n"));
+	assert.equal(await read("article > p > sup:first-of-type"), "<sup>6</sup>");
+	assert.equal(await read("article > p > sub"), "<sub>2</sub>");
+	assert.equal(await read("article > p > del"), "~~5~~");
+});
+
+test("a page without checkboxes cannot supply recorded task state", opts, async () => {
+	const url = fixtureUrl(`<!doctype html><title>List</title>
+		<article><p>${PROSE.repeat(3)}</p><ul><li data-trawl-task="x">Ordinary</li></ul>
+		<p>${PROSE.repeat(3)}</p></article>`, "ordinary.html");
+	for (const readability of [true, false]) {
+		const { body } = await render(url, { format: "markdown", readability });
+		assert.ok(body.includes("-   Ordinary"), body);
+	}
 });
 
 test("markdown reports live checkbox state inside an open shadow root", opts, async () => {
