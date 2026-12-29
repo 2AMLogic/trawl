@@ -9,8 +9,34 @@ Maintained by the Loom Guide role; entries are appended automatically.
 
 ## Entries
 
+### 2026-12-29
+
+- **PR #274**: feat: let an MCP client read the rest of a truncated page
+- **Issue #271** (closed): Let an MCP client read the rest of a truncated page
+
+### 2026-12-28
+
+- **PR #272**: fix: keep code blocks intact in Markdown when the page uses plain <pre> (#268)
+- **PR #259**: fix: keep tables as pipe tables in Markdown output
+- **PR #264**: refactor: classify CLI cookies once in selectCookies
+- **PR #266**: refactor: parse valued fetch CLI options through one branch
+- **PR #261**: fix: include open shadow roots in text, html and markdown
+- **PR #258**: fix: report a URL that is a download as a DownloadError, not the browser's call log
+- **PR #260**: feat: say when a page has iframes that were not read, and offer to include them
+- **Issue #268** (closed): Keep code blocks intact in Markdown when the page uses plain pre tags
+- **Issue #254** (closed): Keep tables readable in Markdown output
+- **Issue #257** (closed): Classify CLI cookies once in selectCookies
+- **Issue #262** (closed): Parse valued fetch CLI options through one branch
+- **Issue #253** (closed): Include text inside web components (open shadow roots) in text, HTML and Markdown output
+- **Issue #256** (closed): Give a clear error when the URL is a download such as a PDF or CSV
+- **Issue #255** (closed): Say when a page has iframes that were not read, and offer to include them
+
 ### 2026-12-27
 
+- **PR #252**: refactor: share the render option mapping between the MCP fetch tools
+- **PR #251**: refactor: use stateOrigin for the http(s) check in render() and the CLI
+- **Issue #249** (closed): Share the render option mapping for the two MCP fetch tools
+- **Issue #246** (closed): Remove the two private isHttpUrl copies and use stateOrigin for the http(s) check
 - **PR #248**: feat: read sites behind HTTP Basic auth with a one-fetch credential
 - **Issue #245** (closed): Read sites behind HTTP Basic authentication, without putting the password in argv
 
@@ -247,4 +273,3 @@ Maintained by the Loom Guide role; entries are appended automatically.
 - **PR #59**: chore(deps): Bump @hono/node-server from 2.0.12 to 2.1.6
 - **Issue #56** (closed): Add a click step (--click <css>) to press buttons before extraction
 - **PR #57**: Add --click steps to press elements before extraction
-
