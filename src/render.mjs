@@ -834,6 +834,8 @@ function readComposed(el, mode) {
 	const isElement = (node, name) =>
 		typeOf(node) === 1 && nsOf(node) === HTML && (name === undefined || nameOf(node) === name);
 	const isCheckbox = (node) => isElement(node, "input") && node.type === "checkbox";
+	const isMath = (node) =>
+		nsOf(node) === "http://www.w3.org/1998/Math/MathML" && nameOf(node) === "math";
 
 	// One element's shell: same name and attributes, no children. A custom
 	// element's constructor must not run in the page — `cloneNode` runs it,
@@ -897,6 +899,12 @@ function readComposed(el, mode) {
 				if (contentsStyle.display !== "contents") return;
 			}
 		}
+		// A formula is copied whole: the browser's own MathML style hides the
+		// TeX source held in its <annotation> (#283).
+		if (markdown && isMath(node)) {
+			parent.append(out.importNode(node, true));
+			return;
+		}
 		if (isElement(node, "slot")) {
 			const assigned = HTMLSlotElement.prototype.assignedNodes.call(node);
 			for (const child of assigned.length ? assigned : childrenOf(node)) {
@@ -937,6 +945,7 @@ function readComposed(el, mode) {
 	}
 
 	// The scope element itself is copied as-is, hidden or not.
+	if (markdown && isMath(el)) return out.importNode(el, true);
 	const copy = shell(el);
 	fill(el, copy);
 	if (kind === "markdown") return copy;
@@ -968,6 +977,15 @@ function flattenPreBlocks(root, preText) {
 		const holder = code ? code.cloneNode(false) : pre;
 		holder.textContent = text;
 		if (code) pre.replaceChildren(holder);
+	}
+}
+
+// MathJax gives each formula a `CtxtMenu_Attached_0` class for its right-click
+// menu. Readability takes "menu" for page chrome and drops the formula (#283).
+function keepFormulas(root) {
+	for (const el of root.querySelectorAll('[class*="CtxtMenu_"]')) {
+		if (!el.querySelector("math")) continue;
+		el.setAttribute("class", el.getAttribute("class").replace(/\S*CtxtMenu_\S*/g, ""));
 	}
 }
 
@@ -1174,6 +1192,7 @@ function withFlatTree(reader) {
 				prepare: (doc) => {
 					(${flattenPreBlocks})(doc, ${preText});
 					(${markTasks})(doc);
+					(${keepFormulas})(doc);
 					// Readability can reparse the body when it retries article extraction.
 					if (doc.body) omit(doc.body);
 				},
@@ -1239,7 +1258,9 @@ function scopedMarkdownParts(elements, flat) {
 			// These elements carry their meaning on the selected node itself.
 			// A directly selected data image has no children either: keep the
 			// tag so the converter can write its alt text and the marker.
-			const kept = "table, li, sup, sub, del, s, strike, dl, dt, dd, details, summary";
+			const kept = "table, li, sup, sub, del, s, strike, dl, dt, dd, details, summary, " +
+				// A formula, and the wrappers that tell its drawn copy apart.
+				"math, mjx-container, .MathJax, .MathJax_CHTML, .MathJax_SVG";
 			const keep = Element.prototype.matches.call(scope, kept)
 				|| (scope.localName === "img" && flat.isDataUrl(scope.getAttribute("src")));
 			markup.push(flat.markup(scope, keep));

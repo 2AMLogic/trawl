@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Markdown writes a formula once, and keeps its structure (#283).** A KaTeX
+  formula came out two or three times over, a MathML fraction `a/b` came out
+  as `ab`, and Readability dropped MathJax 3 formulas altogether. `-f markdown`
+  now writes a formula's TeX source as `$...$`, or `$$...$$` for display maths.
+  MathML without TeX becomes inline code such as `(a+b)/c`, `x^2`, `x_i` or
+  `√(y)`; the README lists the forms. The HTML drawing beside the MathML is
+  left out. This applies with and without Readability, with `--selector`, in
+  open shadow roots and in included frames. `-f text` and `-f html` are
+  unchanged.
 - **Markdown writes relative links and image addresses as absolute ones without
   Readability too (#279).** With `--no-readability`, and when Readability finds
   no article, `[Guide](../guide.html)` came out as written, which names nothing

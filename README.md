@@ -318,6 +318,39 @@ keeps its text only. Selecting a task item or a superscript, subscript or
 struck element directly with `--selector` keeps its notation. Formatting done
 with CSS alone is not detected.
 
+A formula is written once, on either path. Where the page carries its TeX
+source (KaTeX, MediaWiki and other MathML with an `x-tex` annotation or an
+`alttext`), that source is written unescaped, as `$...$`, or `$$...$$` for
+display maths:
+
+```markdown
+Energy is $E = mc^2$, so
+
+$$m = \frac{E}{c^2}$$
+```
+
+The TeX is put on one line, without its `%` comments. A `$` inside `\text{}`
+becomes `\(` or `\)`. In a table cell, `|` and `\|` are written `\vert` and
+`\Vert`, so they do not end the cell.
+
+MathML with no TeX source, such as MathJax 3's, is written as inline code in
+this plain form:
+
+| Formula | Written as |
+| --- | --- |
+| Fraction | `a/b`, `(a+b)/c` |
+| Power, subscript | `x^2`, `x_i`, `x_i^2`, `x^(n+1)` |
+| Root | `√(y)`, `√[3](y)` |
+| Sum or limit with bounds | `∑_(i=1)^n i`, `lim_(x→0)` |
+| Matrix (rows split by `;`) | `matrix(1, 2; 3, 4)` |
+| Stack without a bar (binomial) | `atop(n, k)` |
+
+Parentheses mark any part that is more than one token. An accent is written as
+the script it is drawn as (`x^¯`). The HTML drawing that KaTeX or MathJax puts
+beside the MathML is not printed, nor is Wikipedia's fallback image of a
+formula. A page that only draws its formulas, with no MathML, prints as before,
+and `-f text` is not affected by any of this.
+
 A table becomes a pipe table with the same rows and columns, on either path,
 and its cells keep their links and inline code:
 
