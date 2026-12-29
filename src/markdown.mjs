@@ -4,7 +4,8 @@
 // does not start with `<code>`, which they escape as prose (#268), and
 // superscripts, subscripts, strikethrough and task checkboxes, which they
 // reduce to plain text (#269). It also leaves the payload out of an image or
-// link with a `data:` address (#270).
+// link with a `data:` address (#270), makes relative addresses absolute, and
+// tells definition terms from definitions and a summary from its body (#279).
 
 import TurndownService from "turndown";
 
@@ -16,6 +17,16 @@ export const DATA_MARKER = "data:omitted";
 // This also runs in the browser, so it cannot close over this module.
 export function isDataUrl(address) {
 	return /^[\x00-\x20]*data:/i.test(address?.replace(/[\t\n\r]/g, "") ?? "");
+}
+
+// A relative address resolved against `base`, as Readability writes it. An
+// absolute one (`mailto:`, `tel:` and `data:` included), or one that does not
+// parse, stays as written. So does a `#fragment`, unless the page's own
+// `<base href>` points it somewhere else.
+export function resolveAddress(address, base) {
+	if (!base || !address || URL.canParse(address)) return address;
+	if (address.startsWith("#") && !base.fragments) return address;
+	return URL.canParse(address, base.url) ? new URL(address, base.url).href : address;
 }
 
 // The browser caps `colspan` here; Domino reflects whatever the page says.
@@ -164,6 +175,23 @@ function strikethrough(content, node) {
 	return tildes ? `~~${inner}~~` : inTag("del", content);
 }
 
+// Markdown that has to start its own line: a list, fence, table, quote or
+// heading.
+const STARTS_BLOCK = /^(?:- |\d+\. |```|\||>|#{1,6} )/;
+
+// A definition term or summary in bold, to set it apart from what follows.
+function bold(content) {
+	const inner = content.trim();
+	// A heading or other block already stands out, and has to stay one.
+	if (!inner || STARTS_BLOCK.test(inner)) return inner;
+	// Already bold from end to end.
+	if (/^\*\*(?:(?!\*\*)[\s\S])+\*\*$/.test(inner)) return inner;
+	// Asterisks would not pair up around other bold text or around blocks.
+	return inner.includes("**") || inner.includes("\n\n")
+		? inTag("strong", inner).trim()
+		: `**${inner}**`;
+}
+
 // "x" or " " for a list item with a checkbox of its own, else undefined. A
 // checkbox in a nested list or a table belongs to that, not to this item.
 // render.mjs records the live state on the item, as markup only has the
@@ -280,7 +308,9 @@ function tableMarkdown(table, converted, selectedRows) {
 	return [title, body].filter(Boolean).join("\n\n");
 }
 
-export function markdownConverter(selectedRows, article = false) {
+// `base` is where relative addresses resolve from, `{ url, fragments }`, for
+// markup that still has them; Readability's is already absolute.
+export function markdownConverter(selectedRows, article = false, base) {
 	// Turndown's defaults are setext headings and 4-space-indented code; both
 	// lose information the moment output is re-parsed, so pin the ATX/fenced
 	// forms every Markdown consumer expects.
@@ -290,22 +320,24 @@ export function markdownConverter(selectedRows, article = false) {
 		bulletListMarker: "-",
 	});
 	// A `data:` address carries the file itself, often thousands of characters
-	// that mean nothing to a reader. Swap in the marker, then let Turndown's
-	// own rule write the image or link, with its alt text and title.
+	// that mean nothing to a reader: swap in the marker. A relative address
+	// means nothing away from its page: resolve it. Then let Turndown's own rule
+	// write the image or link, with its alt text and title.
 	const { listItem, inlineLink, image } = turndown.options.rules;
-	const omittingData = (attribute, rule) => (content, node, options) => {
-		if (isDataUrl(node.getAttribute(attribute))) node.setAttribute(attribute, DATA_MARKER);
+	const rewriting = (attribute, rule) => (content, node, options) => {
+		const address = node.getAttribute(attribute);
+		const written = isDataUrl(address) ? DATA_MARKER : resolveAddress(address, base);
+		if (written !== address) node.setAttribute(attribute, written);
 		return rule.replacement(content, node, options);
 	};
 	// Also used for a link written inside inline code, below.
-	const link = omittingData("href", inlineLink);
+	const link = rewriting("href", inlineLink);
 	for (const [name, tag, attribute, replacement] of [
-		["imageData", "IMG", "src", omittingData("src", image)],
-		["inlineLinkData", "A", "href", link],
+		["imageAddress", "IMG", "src", rewriting("src", image)],
+		["inlineLinkAddress", "A", "href", link],
 	]) {
 		turndown.addRule(name, {
-			filter: (node) => node.nodeName === tag
-				&& isDataUrl(node.getAttribute(attribute)),
+			filter: (node) => node.nodeName === tag && Boolean(node.getAttribute(attribute)),
 			replacement,
 		});
 	}
@@ -314,7 +346,7 @@ export function markdownConverter(selectedRows, article = false) {
 		replacement: (content, li, options) => {
 			const text = content.replace(/^\s+/, "");
 			// A list, fence, table, quote or heading has to start its own line.
-			const block = /^(?:- |\d+\. |```|\||>|#{1,6} )/.test(text);
+			const block = STARTS_BLOCK.test(text);
 			const task = `[${taskState(li, article)}]${block ? "\n\n" : " "}${text}`;
 			return listItem.replacement(task, li, options);
 		},
@@ -356,6 +388,35 @@ export function markdownConverter(selectedRows, article = false) {
 	turndown.addRule("inlineAroundPre", {
 		filter: (node) => !node.isBlock && node.getElementsByTagName("pre").length > 0,
 		replacement: (content) => `\n\n${content}\n\n`,
+	});
+	// Turndown writes `<details>` and `<summary>` inline, which runs the
+	// summary into the body, and writes `<dt>` just like `<dd>`. A summary or
+	// term is a bold paragraph; a definition is a list item, or follows a colon
+	// in a pipe-table cell, which cannot hold a list. These come after
+	// `inlineAroundPre`, so they win for a `<details>` holding a `<pre>`.
+	turndown.addRule("details", {
+		filter: (node) => node.nodeName === "DETAILS",
+		replacement: (content) => `\n\n${content.trim()}\n\n`,
+	});
+	turndown.addRule("summaryAndTerm", {
+		filter: (node) => node.nodeName === "SUMMARY" || node.nodeName === "DT",
+		replacement: (content, node) => {
+			// The text after `</summary>` starts the body: drop its leading space.
+			const next = node.nodeName === "SUMMARY" ? node.nextSibling : null;
+			if (next?.nodeType === 3) next.nodeValue = next.nodeValue.replace(/^ +/, "");
+			return `\n\n${bold(content)}\n\n`;
+		},
+	});
+	turndown.addRule("definition", {
+		filter: "dd",
+		replacement: (content, dd, options) => {
+			const text = content.trim();
+			if (!text) return "";
+			const item = inPipeTable(dd, oneCell)
+				? `: ${text}`
+				: listItem.replacement(text, dd, options);
+			return `\n\n${item}\n\n`;
+		},
 	});
 	turndown.addRule("superAndSubscript", {
 		filter: ["sup", "sub"],

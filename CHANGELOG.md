@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Markdown writes relative links and image addresses as absolute ones without
+  Readability too (#279).** With `--no-readability`, and when Readability finds
+  no article, `[Guide](../guide.html)` came out as written, which names nothing
+  away from its page. It is now resolved against the URL reached after
+  redirects, the page's `<base href>`, or an included frame's own address, as
+  the Readability path already did. That covers `--selector`, table rows, open
+  shadow roots and `--include-frames`. A `#fragment` stays unless a
+  `<base href>` points it elsewhere; `mailto:`, `tel:`, other absolute
+  addresses and unparseable ones are left as written; `data:` addresses are
+  still omitted.
+- **Markdown keeps the shape of definition lists and `<details>` blocks
+  (#279).** `<summary>Heading</summary>body text` came out as `Headingbody
+  text`, and a definition list's terms looked like its definitions. A summary
+  or term is now a bold paragraph and a definition a list item, with and
+  without Readability, in included frames and when selected directly with
+  `--selector`. In a pipe-table cell a definition follows a colon:
+  `**Term** : Definition`.
 - **Markdown keeps superscripts, subscripts, strikethrough and checkbox state
   (#269).** `10<sup>6</sup>` came out as `106`, a struck-out old price read
   like the new one, and a finished task looked like an open one. `-f markdown`

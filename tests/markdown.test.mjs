@@ -475,3 +475,60 @@ test("a data: link written inside inline code leaves its payload out", () => {
 	const link = domino.createDocument(marked.parse(body)).querySelector("code sup a");
 	assert.equal(link?.getAttribute("href"), "data:omitted", body);
 });
+
+test("relative addresses resolve against the page's base; others stay as written", () => {
+	const convert = (html, fragments = false) =>
+		markdownConverter(undefined, false, { url: "https://example.org/a/b/page", fragments }).turndown(html);
+	assert.equal(
+		convert(`<p><a href="../guide.html">G</a> <img src="img/a.svg" alt="A"> <a href="//cdn.test/x">P</a> <code><a href="/c">c<sup>1</sup></a></code></p>`),
+		"[G](https://example.org/a/guide.html) ![A](https://example.org/a/b/img/a.svg) [P](https://cdn.test/x) <code>[c<sup>1</sup>](https://example.org/c)</code>",
+	);
+	const asWritten = `<p><a href="#frag">F</a> <a href="mailto:a@b.test">M</a> <a href="TEL:+1555">T</a> <a href="http://[bad">B</a> <a href="https://example.com">E</a> <img src="data:image/png;base64,AAAA" alt="D"></p>`;
+	assert.equal(
+		convert(asWritten),
+		"[F](#frag) [M](mailto:a@b.test) [T](TEL:+1555) [B](http://[bad) [E](https://example.com) ![D](data:omitted)",
+	);
+	// A `<base href>` naming another address takes a fragment with it.
+	assert.equal(convert(`<a href="#frag">F</a>`, true), "[F](https://example.org/a/b/page#frag)");
+});
+
+test("a summary is a bold paragraph, apart from the details body", () => {
+	assert.equal(md(`<details><summary>Heading</summary>body text</details>`), "**Heading**\n\nbody text");
+	assert.equal(
+		md(`<p>before</p>\n<details>\n  <summary>Heading</summary>\n  body text\n</details>\n<p>after</p>`),
+		"before\n\n**Heading**\n\nbody text\n\nafter",
+	);
+	assert.equal(md(`<details><summary><h3>Heading</h3></summary>body</details>`), "### Heading\n\nbody");
+	assert.equal(md(`<details><summary>S</summary><pre>code</pre></details>`), "**S**\n\n```\ncode\n```");
+});
+
+test("definition terms are bold and definitions are list items", () => {
+	assert.equal(
+		md(`<dl>\n <dt>T1</dt>\n <dt><b>T2</b></dt>\n <dd>D1</dd>\n <dd>D2</dd>\n</dl>`),
+		"**T1**\n\n**T2**\n\n-   D1\n\n-   D2",
+	);
+	// Partly bold already: asterisks would not pair up around it.
+	assert.equal(md(`<dl><dt>a <b>b</b></dt></dl>`), "<strong>a **b**</strong>");
+});
+
+test("lists, code and nested definition lists stay inside their definition", () => {
+	const body = md(`<dl><dt>Outer</dt><dd><ul><li>one</li></ul></dd><dd><dl><dt>Inner</dt><dd><pre>x = 1</pre>
+		<dl><dt>Deepest</dt><dd>value</dd></dl></dd></dl></dd></dl>`);
+	const doc = domino.createDocument(marked.parse(body));
+	const items = doc.body.querySelector("ul").children;
+	assert.equal(items[0].querySelector("ul > li").textContent.trim(), "one", body);
+	const inner = items[1];
+	assert.equal(inner.querySelector("strong").textContent, "Inner", body);
+	assert.equal(inner.querySelector("ul > li > pre").textContent.trim(), "x = 1", body);
+	const deepest = Array.from(inner.getElementsByTagName("p")).find((p) => p.textContent === "Deepest");
+	assert.equal(deepest.nextElementSibling.textContent.trim(), "value", body);
+	// Nothing fell into an indented code block on the way down.
+	assert.equal(doc.querySelectorAll("pre").length, 1, body);
+});
+
+test("details and definition lists in a pipe-table cell keep the table and their structure", () => {
+	const body = md(`<table><tr><th>A</th><th>B</th></tr><tr>
+		<td><details><summary>S</summary>B</details></td>
+		<td><dl><dt>T1</dt><dt>T2</dt><dd>D1</dd><dd>D2</dd><dt>U</dt><dd>E</dd></dl></td></tr></table>`);
+	assert.equal(body, "| A | B |\n| --- | --- |\n| **S** B | **T1** **T2** : D1 : D2 **U** : E |");
+});

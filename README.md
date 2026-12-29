@@ -273,6 +273,30 @@ keeps the alt text, title or link text. An image named directly by
 `--selector` appears as `![Logo](data:omitted)`. Use `-f html` to get the data
 from the page or from the image's containing element.
 
+Relative link and image addresses are written as absolute ones, on either
+path, resolved as the browser resolves them: against the address reached after
+redirects, the page's `<base href>`, or an included frame's own address. A
+`#fragment` link stays as it is unless a `<base href>` points it elsewhere.
+Without Readability, an address that is already absolute, `mailto:` and `tel:`
+included, is left as written, as is one that cannot be parsed.
+
+A definition list's terms are bold and its definitions are list items. A
+`<details>` element's summary is a bold paragraph of its own, ahead of the
+body:
+
+```markdown
+**Term**
+
+-   Definition
+
+**Summary**
+
+Body text.
+```
+
+A pipe-table cell cannot hold a list, so a definition there follows a colon:
+`**Term** : Definition`.
+
 Formatting that changes meaning is kept, in prose and in table cells, on
 either path:
 
