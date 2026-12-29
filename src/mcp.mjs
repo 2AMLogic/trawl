@@ -525,6 +525,17 @@ export const TOOLS = [
 					type: "string",
 					description: "CSS selector to extract instead of the whole body.",
 				},
+				// fetch_page alone (#287): only it can return Markdown.
+				no_readability: {
+					type: "boolean",
+					description:
+						'With format "markdown", skip the article extraction by Readability ' +
+						"and convert the page, or the selector's match, as it is. " +
+						"Readability can drop navigation and other content from " +
+						"documentation indexes and multi-panel pages. Defaults to false. " +
+						"Other formats are never filtered. Repeat it when reading on " +
+						"with result_id.",
+				},
 				wait_for: {
 					type: "string",
 					description:
@@ -721,6 +732,10 @@ export function renderOptionsFor(name, args = {}) {
 	// `include_frames` (#255) is fetch_page's alone, and like the load
 	// controls is set only when supplied.
 	const includeFrames = name === "fetch_page" ? optionalBoolean(args, "include_frames") : undefined;
+	// `no_readability` (#287) is fetch_page's alone too. Only `true` is passed
+	// on: `false` is the renderer's default, and leaving it out keeps it the
+	// same call as an omitted flag for `result_id`.
+	const noReadability = name === "fetch_page" && optionalBoolean(args, "no_readability") === true;
 	return {
 		url: requireString(args, "url", { required: true }),
 		options: {
@@ -730,6 +745,7 @@ export function renderOptionsFor(name, args = {}) {
 				waitForSelector: requireString(args, "wait_for"),
 			}),
 			...(includeFrames !== undefined && { includeFrames }),
+			...(noReadability && { readability: false }),
 			...loadControlsFor(args),
 			...scrollControlsFor(args),
 			...httpAuthFor(args),

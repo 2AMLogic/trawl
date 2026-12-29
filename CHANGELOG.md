@@ -48,6 +48,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **An MCP client can turn off Readability: `no_readability` on `fetch_page`
+  (#287).** With `format: "markdown"`, `true` converts the page, or the
+  `selector`'s match, as it is, like the CLI's `--no-readability`; it defaults
+  to false. A `result_id` answers only a call with the same setting, and
+  `fetch_links` is unchanged.
 - **An MCP client can read the rest of a truncated result: `offset` and
   `result_id` on `fetch_page` (#271) and `fetch_links` (#278).** A truncated
   reply names the total length and the exact next call, and the same facts are

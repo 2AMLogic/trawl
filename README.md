@@ -1098,8 +1098,17 @@ talked into pressing things on it.
 
 | Tool | Arguments |
 | --- | --- |
-| `fetch_page` | `url`, `format?` (`text`\|`html`\|`links`\|`title`\|`markdown`), `selector?`, `wait_for?`, `include_frames?`, `offset?`, `result_id?`, `wait_until?` (`load`\|`domcontentloaded`\|`networkidle`), `settle_ms?`, `timeout_ms?`, `scroll?`, `max_scrolls?`, `respect_robots?`, `http_auth?` (`{ username, password }`) |
+| `fetch_page` | `url`, `format?` (`text`\|`html`\|`links`\|`title`\|`markdown`), `selector?`, `no_readability?`, `wait_for?`, `include_frames?`, `offset?`, `result_id?`, `wait_until?` (`load`\|`domcontentloaded`\|`networkidle`), `settle_ms?`, `timeout_ms?`, `scroll?`, `max_scrolls?`, `respect_robots?`, `http_auth?` (`{ username, password }`) |
 | `fetch_links` | `url`, `selector?`, `offset?`, `result_id?`, `wait_until?` (`load`\|`domcontentloaded`\|`networkidle`), `settle_ms?`, `timeout_ms?`, `scroll?`, `max_scrolls?`, `respect_robots?`, `http_auth?` (`{ username, password }`) |
+
+`no_readability` is `fetch_page`'s alone and a boolean, `false` by default. It
+affects only `format: "markdown"`: by default Readability extracts the article
+and drops the rest (see [Markdown](#markdown)), which can lose navigation and
+other content on documentation indexes and multi-panel pages. With `true` the
+page is converted as it is, like the CLI's `--no-readability`; with a
+`selector`, that is the selected scope only. It applies to the text of
+`include_frames` too. To read on in a truncated result, pass the same setting
+with `offset` and `result_id` (`false` and omitting it are the same).
 
 `respect_robots` is a boolean and defaults to false: `robots.txt` is advisory.
 Set it to `true` for strict mode (see [Etiquette](#etiquette)).
