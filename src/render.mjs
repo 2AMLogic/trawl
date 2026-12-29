@@ -988,6 +988,20 @@ function omitNullDataUrls(root, isDataUrl, marker) {
 	}
 }
 
+// Readability takes a short base64 `src` for a lazy-load placeholder when any
+// attribute, alt text included, names an image file, and removes it. Mark an
+// image that has no other source first, so it keeps its marker and alt text.
+// The patterns are the ones Readability copies a source from.
+function markInlineImages(root, isDataUrl, marker) {
+	const source = /\.(jpg|jpeg|png|webp)\s+\d|^\s*\S+\.(jpg|jpeg|png|webp)\S*\s*$/;
+	for (const img of root.querySelectorAll("img[src]")) {
+		const elsewhere = Array.from(img.attributes).some(
+			({ name, value }) => name !== "src" && name !== "alt" && source.test(value),
+		);
+		if (!elsewhere && isDataUrl(img.getAttribute("src"))) img.setAttribute("src", marker);
+	}
+}
+
 function markdownMarkup(element, outer, omitNullDataUrls) {
 	const property = outer ? "outerHTML" : "innerHTML";
 	const html = Reflect.get(Element.prototype, property, element);
@@ -1090,10 +1104,11 @@ function readInPage({ selector, frameNumber, format, parseArticle }, flat) {
 // over this module, so the functions it calls are written into it. A second
 // call to install them would let a navigation land in between.
 function withFlatTree(reader) {
+	const marker = JSON.stringify(DATA_MARKER);
 	return new Function(
 		`return (arg) => {
 			const isDataUrl = ${isDataUrl};
-			const omit = (root) => (${omitNullDataUrls})(root, isDataUrl, ${JSON.stringify(DATA_MARKER)});
+			const omit = (root) => (${omitNullDataUrls})(root, isDataUrl, ${marker});
 			return (${reader})(arg, {
 				isComposed: ${openShadowRoots},
 				read: ${readComposed},
@@ -1102,7 +1117,10 @@ function withFlatTree(reader) {
 				prepare: (doc) => {
 					(${flattenPreBlocks})(doc, ${preText});
 					// Readability can reparse the body when it retries article extraction.
-					if (doc.body) omit(doc.body);
+					if (doc.body) {
+						omit(doc.body);
+						(${markInlineImages})(doc.body, isDataUrl, ${marker});
+					}
 				},
 			});
 		};`,
