@@ -320,6 +320,76 @@ test("a <pre> holding only an image keeps the image", () => {
 	assert.equal(md(`<pre><img src="/d.png" alt="diagram"></pre>`), "![diagram](/d.png)");
 });
 
+// --- inline data (#270) ------------------------------------------------------
+
+const BASE64 = `data:image/png;base64,${"iVBORw0KGgo".repeat(300)}`;
+const URL_ENCODED = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0h9"/></svg>')}`;
+
+test("an image with a data: address keeps its alt text and title, not its payload", () => {
+	for (const src of [BASE64, URL_ENCODED]) {
+		assert.equal(md(`<p>a <img src='${src}' alt="Logo"> b</p>`), "a ![Logo](data:omitted) b");
+		assert.equal(md(`<img src='${src}' alt="Logo" title="t">`), '![Logo](data:omitted "t")');
+		assert.equal(md(`<p>a</p><img src='${src}'>`), "a\n\n![](data:omitted)");
+	}
+});
+
+test("a link to a data: address keeps its text, not its payload", () => {
+	for (const href of [BASE64, URL_ENCODED, "data:text/plain,hello%20world"]) {
+		assert.equal(md(`<a href='${href}'>down <em>load</em></a>`), "[down _load_](data:omitted)");
+	}
+});
+
+test("a data: scheme is recognised however the browser would read it", () => {
+	for (const address of [
+		"DATA:text/plain,x",
+		"  DaTa:text/plain,x",
+		"&#9;&#10; data:text/plain,x",
+		"&#1;data:text/plain,x",
+		"da&#10;ta&#9;:text/plain,x",
+	]) {
+		assert.equal(md(`<a href="${address}">t</a>`), "[t](data:omitted)", address);
+		assert.equal(md(`<img src="${address}" alt="a">`), "![a](data:omitted)", address);
+	}
+});
+
+test("data: addresses are left out of table cells and linked images", () => {
+	assert.equal(
+		md(`<table><tr><th><img src="${BASE64}" alt="Logo"></th><th><a href=" DATA:text/plain,x">dl</a></th></tr></table>`),
+		"| ![Logo](data:omitted) | [dl](data:omitted) |\n| --- | --- |",
+	);
+	assert.equal(
+		md(`<a href="/home"><img src="${BASE64}" alt="Logo"></a>`),
+		"[![Logo](data:omitted)](/home)",
+	);
+	assert.equal(
+		md(`<a href="  DATA:text/plain,x"><img src="/n.png" alt="n"></a>`),
+		"[![n](/n.png)](data:omitted)",
+	);
+	assert.equal(
+		md(`<a href="${URL_ENCODED.replaceAll('"', "&quot;")}"><img src="${BASE64}"></a>`),
+		"[![](data:omitted)](data:omitted)",
+	);
+});
+
+test("other image and link addresses convert as Turndown converts them", () => {
+	const plain = new TurndownService();
+	for (const address of [
+		"https://example.com/a_(1).png",
+		"/data:not-a-scheme",
+		"./data.png",
+		"metadata:x",
+		"page?u=data:text/plain,x",
+		"a b.png",
+	]) {
+		for (const html of [
+			`<a href="${address}" title='say "x"'>t</a>`,
+			`<img src="${address}" alt="a_b" title="t">`,
+		]) {
+			assert.equal(md(html), plain.turndown(html), html);
+		}
+	}
+});
+
 // Superscripts, subscripts, strikethrough and task checkboxes (#269).
 
 test("superscripts and subscripts keep their own notation, and a footnote its link", () => {
@@ -397,4 +467,11 @@ test("the notation survives inside a pipe table", () => {
 		md(`<table><tr><th>A</th><th>B</th></tr><tr><td>10<sup>6</sup> H<sub>2</sub>O <del>5</del> 7</td><td><ul><li><input type=checkbox checked> Task</li><li><input type=checkbox> Task</li></ul></td></tr></table>`),
 		"| A | B |\n| --- | --- |\n| 10<sup>6</sup> H<sub>2</sub>O ~~5~~ 7 | -   [x] Task -   [ ] Task |",
 	);
+});
+
+test("a data: link written inside inline code leaves its payload out", () => {
+	const body = md(`<code>x<sup><a href="${BASE64}">1</a></sup></code>`);
+	assert.doesNotMatch(body, /iVBOR/);
+	const link = domino.createDocument(marked.parse(body)).querySelector("code sup a");
+	assert.equal(link?.getAttribute("href"), "data:omitted", body);
 });

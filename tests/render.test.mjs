@@ -1060,6 +1060,124 @@ test("still returns markdown when there is no article", opts, async () => {
 	assert.match(body, /!\[Logo\]\(https:\/\/example\.com\/logo\.png\)/);
 });
 
+test("leaves inline data: payloads out of markdown, with and without Readability", opts, async () => {
+	const base64 = `data:image/png;base64,${"iVBORw0KGgo".repeat(300)}`;
+	const encoded = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg"/>')}`;
+	const prose = "A sentence of article prose, long enough for Readability to keep it. ".repeat(8);
+	const url = fixtureUrl(
+		`<!doctype html><title>Inline data</title><body><article>
+		<p>${prose}</p>
+		<p><img src="${base64}" alt="Logo"> <img src='${encoded}' alt="Vector"></p>
+		<p><a href="  DATA:text/plain,hello%20world">download</a></p>
+		<p><a href="https://example.com/home"><img src="${base64}" alt="Home"></a></p>
+		<table><tr><th>Chart</th><th>Note</th></tr><tr><td><img src="${base64}" alt="Sales"></td><td>${prose}</td></tr></table>
+		<p>${prose}</p>
+		</article></body>`,
+		"inline-data.html",
+	);
+
+	for (const readability of [true, false]) {
+		const { body } = await render(url, { format: "markdown", readability });
+		for (const kept of [
+			"![Logo](data:omitted)",
+			"![Vector](data:omitted)",
+			"[download](data:omitted)",
+			"[![Home](data:omitted)](https://example.com/home)",
+			"| ![Sales](data:omitted) |",
+		]) {
+			assert.ok(body.includes(kept), `readability ${readability}: ${kept}\n${body}`);
+		}
+		assert.doesNotMatch(body, /iVBOR|base64|svg|hello/, `readability ${readability}`);
+	}
+});
+
+test("a directly selected data image keeps its Markdown marker and alt text", opts, async () => {
+	const url = fixtureUrl(`<!doctype html>
+		<img id="logo" src="data:image/svg+xml,%3Csvg/%3E" alt="Logo" title="Company logo">
+		<img id="ordinary" src="./logo.svg" alt="Ordinary logo">`, "selected-data-image.html");
+	const raw = { format: "markdown", readability: false };
+
+	const logo = await render(url, { ...raw, selector: "#logo" });
+	assert.equal(logo.body, '![Logo](data:omitted "Company logo")');
+	const ordinary = await render(url, { ...raw, selector: "#ordinary" });
+	assert.equal(ordinary.body, "");
+});
+
+test("a directly selected XHTML data image keeps its Markdown marker and alt text", opts, async () => {
+	const site = await serve({
+		"/page": (_req, res) => {
+			res.writeHead(200, { "content-type": "application/xhtml+xml" });
+			res.end(`<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Logo</title></head>
+				<body><p>Before <img id="logo" src="data:image/svg+xml,%3Csvg/%3E"
+					alt="Logo" title="Company logo" /> after.</p></body></html>`);
+		},
+	});
+	try {
+		const { body } = await render(`${site.origin}/page`, {
+			format: "markdown", readability: false, selector: "#logo",
+		});
+		assert.equal(body, '![Logo](data:omitted "Company logo")');
+	} finally {
+		await site.close();
+	}
+});
+
+test("keeps a small inline image that Readability would take for a placeholder", opts, async () => {
+	// A valid 1×1 GIF below Readability's 133-character placeholder threshold.
+	const pixel = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+	const url = fixtureUrl(`<!doctype html><title>Small image</title><body><article>
+		<p>${PROSE.repeat(3)}</p>
+		<p>Before <img src="${pixel}" alt="Company logo (brand.png)"> after.</p>
+		<p>Logo <img src="${pixel}" alt="Mark" title="brand.png"> here.</p>
+		<p>Stamp <img src="${pixel}" alt="Seal" srcset="seal@2x.png 2x"> here.</p>
+		<p><img src="${pixel}" alt="Credit" data-caption="credit.png"></p>
+		<p><img src="${pixel}" alt="Lazy chart" data-src="chart.png" data-lazy="true" title="sales.png"></p>
+		<p>${PROSE.repeat(2)}</p>
+		</article></body>`, "small-inline-image.html");
+
+	for (const readability of [true, false]) {
+		const { body } = await render(url, { format: "markdown", readability });
+		assert.ok(body.includes("Before ![Company logo (brand.png)](data:omitted) after."), body);
+		assert.ok(body.includes('Logo ![Mark](data:omitted "brand.png") here.'), body);
+		assert.ok(body.includes("Stamp ![Seal](data:omitted) here."), body);
+		assert.ok(body.includes("![Credit](data:omitted)"), body);
+		const chart = readability ? new URL("chart.png", url).href : "data:omitted";
+		assert.ok(body.includes(`![Lazy chart](${chart} "sales.png")`), body);
+		if (readability) assert.match(body, /^# Small image\n/);
+	}
+});
+
+test("omits data addresses with a leading NUL set in the live DOM", opts, async () => {
+	const url = fixtureUrl(`<!doctype html><title>Live addresses</title>
+		<article>
+			<p>${PROSE.repeat(3)}</p>
+			<p><img id="logo" alt="Logo"> <a id="download">download</a></p>
+			<p><a href="�data:text/plain,ordinary">ordinary</a></p>
+			<p>${PROSE.repeat(2)}</p>
+			<p>End of article.</p>
+		</article>
+		<script>
+			const address = String.fromCharCode(0, 9) + "DATA:image/gif;base64," + "QUJD".repeat(2000);
+			document.getElementById("logo").setAttribute("src", address);
+			document.getElementById("download").setAttribute("href", address);
+			document.currentScript.remove();
+		</script>`, "live-data-addresses.html");
+
+	for (const readability of [false, true]) {
+		const { body } = await render(url, { format: "markdown", readability });
+		assert.equal(body.includes("QUJD"), false, "the data payload must be omitted");
+		assert.ok(body.includes("![Logo](data:omitted)"), body);
+		assert.ok(body.includes("[download](data:omitted)"), body);
+		assert.match(body, /End of article\.$/);
+		if (readability) {
+			assert.match(body, /^# Live addresses\n/);
+			assert.match(body, /\[ordinary\]\(file:[^)]*%EF%BF%BDdata:text\/plain,ordinary\)/);
+		} else {
+			assert.ok(body.includes("[ordinary](�data:text/plain,ordinary)"), body);
+		}
+	}
+});
+
 test("keeps a table as a pipe table for --format markdown", opts, async () => {
 	const { body } = await render(fixtureUrl(TABLE_ARTICLE, "plans.html"), {
 		format: "markdown",

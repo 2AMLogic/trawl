@@ -24,7 +24,7 @@ import {
 	CooldownError,
 	createCooldownStore,
 } from "./cooldown.mjs";
-import { markdownConverter, preText } from "./markdown.mjs";
+import { DATA_MARKER, isDataUrl, markdownConverter, preText } from "./markdown.mjs";
 import { createPacer, validateMinInterval } from "./pacing.mjs";
 import {
 	ROBOTS_TIMEOUT_MS,
@@ -796,7 +796,7 @@ function openShadowRoots(elements) {
 //   - "text": `innerText` of the visible content, read from a layout.
 //   - "html": `innerHTML` of everything, as markup.
 //   - "markdown": the visible element copy, with `<script>` and `<style>` left out.
-//   - "article": Readability over a document clone with that body.
+//   - "article": a document clone with that body, ready for Readability.
 function readComposed(el, mode) {
 	const HTML = "http://www.w3.org/1999/xhtml";
 	const kind = mode.kind;
@@ -933,20 +933,7 @@ function readComposed(el, mode) {
 			for (const child of childrenOf(doc.body)) render(child, body);
 			clone.body.replaceChildren(body);
 		}
-		// Narrow the clone to the requested scope so --selector still means
-		// something; skip when the selector already names the root.
-		const scoped = mode.selector ? clone.querySelector(mode.selector) : null;
-		mode.prepare(clone);
-		if (mode.selector) {
-			if (!scoped) return null;
-			if (scoped !== clone.body && scoped !== clone.documentElement) {
-				clone.body.replaceChildren(scoped);
-			}
-		}
-		// `Readability` is a global declared by the script injected before.
-		const article = new Readability(clone, { keepClasses: true }).parse();
-		if (!article) return null;
-		return { title: article.title ?? "", content: article.content ?? "" };
+		return clone;
 	}
 
 	// The scope element itself is copied as-is, hidden or not.
@@ -982,6 +969,65 @@ function flattenPreBlocks(root, preText) {
 		holder.textContent = text;
 		if (code) pre.replaceChildren(holder);
 	}
+}
+
+// Re-parsing HTML turns an attribute's NUL into U+FFFD. Check the original
+// address on a detached copy so a real U+FFFD in a relative URL stays intact.
+function omitNullDataUrls(root, isDataUrl, marker) {
+	const descendants = Element.prototype.querySelectorAll.call(root, "img[src], a[href]");
+	for (const el of [root, ...descendants]) {
+		const attribute = el.localName === "img" ? "src" : el.localName === "a" ? "href" : null;
+		if (!attribute) continue;
+		const address = el.getAttribute(attribute);
+		if (address?.includes("\0") && isDataUrl(address)) el.setAttribute(attribute, marker);
+	}
+}
+
+// Readability can remove a short inline src or replace it with any attribute
+// that resembles a filename. Track the original images through its reparses.
+// Accept a promoted lazy source, but keep the marker if it chose metadata
+// such as a title or dropped src because there was also a responsive srcset.
+function parseMarkdownArticle(doc, isDataUrl, marker) {
+	const inline = "data-trawl-inline";
+	for (const img of doc.querySelectorAll("img")) {
+		img.toggleAttribute(inline, isDataUrl(img.getAttribute("src")));
+	}
+	// Single-address lazy loaders use data-src, data-lazy-src, data-original
+	// and similar source attributes. A srcset is a list of alternatives.
+	const sourceAttribute = /^data-(?:(?:[\w-]+-)?src|original|lazy|lazyload|echo)$/;
+	// Readability's single-file lazy source rule. A flag such as data-lazy="true"
+	// or a list of candidates cannot supply the replacement src.
+	const singleSource = /^\s*\S+\.(?:jpg|jpeg|png|webp)\S*\s*$/;
+	const base = doc.baseURI;
+	const serializer = (root) => {
+		for (const img of root.querySelectorAll(`img[${inline}]`)) {
+			const src = img.getAttribute("src");
+			let destination = marker;
+			if (src && !isDataUrl(src)) {
+				// Readability copied a filename into src. Its last matching
+				// attribute wins, but only a deferred source can supply the URL.
+				const source = Array.from(img.attributes).findLast(
+					({ name, value }) => sourceAttribute.test(name) && singleSource.test(value),
+				);
+				if (source) destination = URL.parse(source.value, base)?.href ?? marker;
+			}
+			img.setAttribute("src", destination);
+			img.removeAttribute(inline);
+		}
+		return root.innerHTML;
+	};
+	const article = new Readability(doc, { keepClasses: true, serializer }).parse();
+	return article && { title: article.title ?? "", content: article.content ?? "" };
+}
+
+function markdownMarkup(element, outer, omitNullDataUrls) {
+	const property = outer ? "outerHTML" : "innerHTML";
+	const html = Reflect.get(Element.prototype, property, element);
+	if (!html.includes("\0")) return html;
+	const detached = element.ownerDocument.implementation.createHTMLDocument();
+	const copy = detached.importNode(element, true);
+	omitNullDataUrls(copy);
+	return Reflect.get(Element.prototype, property, copy);
 }
 
 // Record on each list item the state of its own checkbox, for the converter:
@@ -1070,27 +1116,15 @@ function readInPage({ selector, frameNumber, format, parseArticle }, flat) {
 		try {
 			// Readability's clone would walk the light DOM only; a document
 			// with an open shadow root gets its flat tree instead.
-			if (composed(document.documentElement)) {
-				const article = flat.read(document.documentElement, {
-					kind: "article",
-					selector: selector ?? null,
-					prepare: flat.prepare,
-				});
-				if (article?.content) result.article = article;
-			} else {
-				// Readability mutates the document it parses.
-				const doc = document.cloneNode(true);
-				const el = selector ? doc.querySelector(selector) : doc.body;
+			const doc = composed(document.documentElement)
+				? flat.read(document.documentElement, { kind: "article" })
+				: document.cloneNode(true);
+			const el = selector ? doc.querySelector(selector) : doc.body;
+			if (el) {
 				flat.prepare(doc);
-				if (el && el !== doc.body && el !== doc.documentElement) {
-					doc.body.replaceChildren(el);
-				}
-				if (el) {
-					const article = new Readability(doc, { keepClasses: true }).parse();
-					if (article?.content) {
-						result.article = { title: article.title ?? "", content: article.content };
-					}
-				}
+				if (el !== doc.body && el !== doc.documentElement) doc.body.replaceChildren(el);
+				const article = flat.parse(doc);
+				if (article?.content) result.article = article;
 			}
 		} catch {
 			// A page Readability cannot parse still has its original markup.
@@ -1102,7 +1136,7 @@ function readInPage({ selector, frameNumber, format, parseArticle }, flat) {
 		const body = composed(document.body)
 			? flat.read(document.body, { kind: "markdown" })
 			: document.body;
-		result.html = flat.withTasks(body).innerHTML;
+		result.html = flat.markup(flat.withTasks(body));
 	}
 	return result;
 }
@@ -1111,17 +1145,27 @@ function readInPage({ selector, frameNumber, format, parseArticle }, flat) {
 // over this module, so the functions it calls are written into it. A second
 // call to install them would let a navigation land in between.
 function withFlatTree(reader) {
+	const marker = JSON.stringify(DATA_MARKER);
 	return new Function(
-		`return (arg) => (${reader})(arg, {
-			isComposed: ${openShadowRoots},
-			read: ${readComposed},
-			prepare: (root) => {
-				(${flattenPreBlocks})(root, ${preText});
-				(${markTasks})(root);
-			},
-			syncBoxes: ${syncBoxes},
-			withTasks: (el) => (${taskCopy})(el, ${syncBoxes}),
-		});`,
+		`return (arg) => {
+			const isDataUrl = ${isDataUrl};
+			const omit = (root) => (${omitNullDataUrls})(root, isDataUrl, ${marker});
+			return (${reader})(arg, {
+				isComposed: ${openShadowRoots},
+				read: ${readComposed},
+				isDataUrl,
+				markup: (element, outer = false) => (${markdownMarkup})(element, outer, omit),
+				prepare: (doc) => {
+					(${flattenPreBlocks})(doc, ${preText});
+					(${markTasks})(doc);
+					// Readability can reparse the body when it retries article extraction.
+					if (doc.body) omit(doc.body);
+				},
+				parse: (doc) => (${parseMarkdownArticle})(doc, isDataUrl, ${marker}),
+				syncBoxes: ${syncBoxes},
+				withTasks: (el) => (${taskCopy})(el, ${syncBoxes}),
+			});
+		};`,
 	)();
 }
 
@@ -1173,12 +1217,15 @@ function scopedMarkdownParts(elements, flat) {
 				const parent = el.parentElement;
 				const wrapper = parent && Element.prototype.getAttribute.call(parent, "class");
 				if (wrapper) block.setAttribute("data-wrapper-class", wrapper);
-				markup.push(block.outerHTML);
+				markup.push(flat.markup(block, true));
 				continue;
 			}
 			// These elements carry their meaning on the selected node itself.
-			const keep = Element.prototype.matches.call(scope, "table, li, sup, sub, del, s, strike");
-			markup.push(keep ? scope.outerHTML : scope.innerHTML);
+			// A directly selected data image has no children either: keep the
+			// tag so the converter can write its alt text and the marker.
+			const keep = Element.prototype.matches.call(scope, "table, li, sup, sub, del, s, strike")
+				|| (scope.localName === "img" && flat.isDataUrl(scope.getAttribute("src")));
+			markup.push(flat.markup(scope, keep));
 			continue;
 		}
 		if (!tables.has(table)) {
@@ -1210,7 +1257,7 @@ function scopedMarkdownParts(elements, flat) {
 		Array.from(copy.rows).forEach((row, index) => {
 			if (!selectedRows[index]) for (const cell of row.cells) cell.replaceChildren();
 		});
-		return { html: copy.outerHTML, selectedRows };
+		return { html: flat.markup(copy, true), selectedRows };
 	});
 }
 

@@ -110,6 +110,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`-f markdown` leaves inline `data:` payloads out (#270).** An image or
+  link with a `data:` address was copied in full, so one small logo could add
+  thousands of characters and push the page's own text past the MCP character
+  limit. The address is now written as `data:omitted`: an image keeps its alt
+  text and title (`![Logo](data:omitted)`) and a link keeps its text. Other
+  addresses are unchanged, as is `-f html`. The same applies with and without
+  Readability and to frames read with `--include-frames`. An inline image
+  keeps its marker even with a filename in its title or a higher-density
+  `srcset` candidate. A directly selected `data:` image also keeps its alt
+  text and marker in HTML and XHTML documents.
 - **`-f markdown` keeps code blocks written with a plain `<pre>` (#268).**
   Only a `<pre>` whose first child was `<code>` was fenced; any other, which
   is how many manuals and syntax highlighters write one, came out as prose

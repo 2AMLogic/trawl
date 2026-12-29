@@ -3,9 +3,20 @@
 // reduce to one paragraph per cell (#254), code blocks from a `<pre>` that
 // does not start with `<code>`, which they escape as prose (#268), and
 // superscripts, subscripts, strikethrough and task checkboxes, which they
-// reduce to plain text (#269).
+// reduce to plain text (#269). It also leaves the payload out of an image or
+// link with a `data:` address (#270).
 
 import TurndownService from "turndown";
+
+// What is written in place of a `data:` address.
+export const DATA_MARKER = "data:omitted";
+
+// A `data:` scheme as the browser's URL parser reads it, once tabs and line
+// breaks are dropped, in any letter case after leading spaces and controls.
+// This also runs in the browser, so it cannot close over this module.
+export function isDataUrl(address) {
+	return /^[\x00-\x20]*data:/i.test(address?.replace(/[\t\n\r]/g, "") ?? "");
+}
 
 // The browser caps `colspan` here; Domino reflects whatever the page says.
 const MAX_COLSPAN = 1000;
@@ -278,7 +289,26 @@ export function markdownConverter(selectedRows, article = false) {
 		codeBlockStyle: "fenced",
 		bulletListMarker: "-",
 	});
-	const { listItem, inlineLink } = turndown.options.rules;
+	// A `data:` address carries the file itself, often thousands of characters
+	// that mean nothing to a reader. Swap in the marker, then let Turndown's
+	// own rule write the image or link, with its alt text and title.
+	const { listItem, inlineLink, image } = turndown.options.rules;
+	const omittingData = (attribute, rule) => (content, node, options) => {
+		if (isDataUrl(node.getAttribute(attribute))) node.setAttribute(attribute, DATA_MARKER);
+		return rule.replacement(content, node, options);
+	};
+	// Also used for a link written inside inline code, below.
+	const link = omittingData("href", inlineLink);
+	for (const [name, tag, attribute, replacement] of [
+		["imageData", "IMG", "src", omittingData("src", image)],
+		["inlineLinkData", "A", "href", link],
+	]) {
+		turndown.addRule(name, {
+			filter: (node) => node.nodeName === tag
+				&& isDataUrl(node.getAttribute(attribute)),
+			replacement,
+		});
+	}
 	turndown.addRule("taskItem", {
 		filter: (node) => node.nodeName === "LI" && taskState(node, article) !== undefined,
 		replacement: (content, li, options) => {
@@ -297,7 +327,7 @@ export function markdownConverter(selectedRows, article = false) {
 	turndown.addRule("markedCode", {
 		filter: (node) => node.nodeName === "CODE" && node.parentNode.nodeName !== "PRE"
 			&& node.querySelector(MARKED),
-		replacement: (_content, node) => `<code>${markedCode(node, inlineLink.replacement)}</code>`,
+		replacement: (_content, node) => `<code>${markedCode(node, (content, a) => link(content, a, turndown.options))}</code>`,
 	});
 	// Turndown's own rule fences only a `<pre>` whose first child is `<code>`,
 	// and reads only that child. This one reads the whole block.

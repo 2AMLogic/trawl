@@ -268,6 +268,11 @@ language when a class on the block, its `<code>` or its parent does
 (`language-js`, `highlight-source-shell`). A pipe-table cell cannot hold a
 fence, so a block in one is written as inline code on one line.
 
+Markdown replaces an image or link's `data:` address with `data:omitted` and
+keeps the alt text, title or link text. An image named directly by
+`--selector` appears as `![Logo](data:omitted)`. Use `-f html` to get the data
+from the page or from the image's containing element.
+
 Formatting that changes meaning is kept, in prose and in table cells, on
 either path:
 
