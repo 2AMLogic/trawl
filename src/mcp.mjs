@@ -11,9 +11,11 @@
 // for the server to read — that input is the CLI's `--http-auth-file` alone.
 //
 // Browser lifecycle is per call: every handler goes through `render()`, which
-// owns its own launch/close, exactly like the CLI does. No pooling, no shared
-// state between calls.
+// owns its own launch/close, exactly like the CLI does. No pooling. The one
+// thing kept between calls is the content of a truncated `fetch_page` result,
+// in memory, so the rest of it can be read without another render (#271).
 
+import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import {
 	DEFAULT_MAX_SCROLLS,
@@ -26,9 +28,9 @@ import {
 } from "./render.mjs";
 import { normalizeHttpAuth } from "./httpauth.mjs";
 
-// Page text routinely blows past a sane tool-result budget. v1 truncates with
-// a notice rather than paginating: `fetch_links` already covers the
-// crawl-without-the-body case that pagination would otherwise be needed for.
+// Page text routinely blows past a sane tool-result budget, so each reply
+// carries at most this much of it, and `fetch_page` reads the rest in parts
+// (#271). Lengths and positions count UTF-16 code units (`String.length`).
 export const DEFAULT_MAX_CHARS = 100000;
 
 export function maxChars(env = process.env) {
@@ -49,26 +51,175 @@ function withNotice(kept, notice) {
 	return kept ? `${kept}\n\n${notice}` : notice;
 }
 
-// Page text. The budget counts code units, so the cut can land inside a
-// surrogate pair and leave half a character at the end of the result.
-export function truncate(body, limit) {
-	if (body.length <= limit) return body;
-	let kept = limit;
-	const last = body.charCodeAt(limit - 1);
-	if (last >= 0xd800 && last <= 0xdfff) {
-		// A low half is whole only with its high half just before it, inside
-		// the kept text; a high half's low half is past the cut.
-		const prev = body.charCodeAt(limit - 2);
-		if (!(last >= 0xdc00 && prev >= 0xd800 && prev <= 0xdbff)) kept -= 1;
+const isSurrogate = (code) => code >= 0xd800 && code <= 0xdfff;
+
+// Whether position `i` falls between the two halves of one character. Out of
+// range reads are NaN, so both ends of the body answer false.
+function splitsPair(body, i) {
+	const high = body.charCodeAt(i - 1);
+	const low = body.charCodeAt(i);
+	return high >= 0xd800 && high <= 0xdbff && low >= 0xdc00 && low <= 0xdfff;
+}
+
+// Where the part of the page text that starts at `offset` ends. The budget
+// counts code units, so the cut can land inside a surrogate pair and leave
+// half a character at the end of the part: it backs off by one instead.
+// Returns `offset` when not even the next character fits.
+export function partEnd(body, offset, limit) {
+	if (body.length - offset <= limit) return body.length;
+	const end = offset + limit;
+	// Not a surrogate, or the low half that completes a pair: a clean cut.
+	if (!isSurrogate(body.charCodeAt(end - 1)) || splitsPair(body, end - 1)) {
+		return end;
 	}
-	return withNotice(
-		body.slice(0, kept),
-		[
-			`[trawl: output truncated to ${kept} of ${body.length} characters.`,
-			"Raise the budget with TRAWL_MCP_MAX_CHARS, narrow the page with the",
-			"`selector` argument, or use `fetch_links` to crawl without page bodies.]",
-		].join("\n"),
-	);
+	// An unpaired surrogate is better left for the next part, but not when it
+	// is all this one would hold: the reader has to move on.
+	return end - 1 > offset || splitsPair(body, end) ? end - 1 : end;
+}
+
+// The content of truncated results, kept for one server instance so reading on
+// costs no render and returns the same page the first part came from. Bounded
+// in both count and total length of the body and URL metadata. The least
+// recently read result goes first when a new result needs room.
+export const RETAINED_MAX_CHARS = 5_000_000;
+export const RETAINED_MAX_RESULTS = 16;
+
+export function createResultStore({
+	maxChars = RETAINED_MAX_CHARS,
+	maxResults = RETAINED_MAX_RESULTS,
+} = {}) {
+	// A Map iterates in insertion order: re-inserting on use keeps the least
+	// recently used entry first.
+	const held = new Map();
+	let chars = 0;
+	return {
+		maxChars,
+		peek(id) {
+			return held.get(id);
+		},
+		touch(id) {
+			const entry = held.get(id);
+			held.delete(id);
+			held.set(id, entry);
+		},
+		// Keep only what a continuation returns. Apart from the body and
+		// URLs or frame labels, the renderer fields and key have fixed size bounds.
+		add(id, key, { body, url, framesOmitted, waitUntilFallback, status, scrollsPerformed }) {
+			let size = body.length + (url?.length ?? 0);
+			for (const label of framesOmitted ?? []) size += Math.max(1, label.length);
+			if (size > maxChars || maxResults < 1) return false;
+			while (held.size >= maxResults || chars + size > maxChars) {
+				const [oldest, entry] = held.entries().next().value;
+				chars -= entry.size;
+				held.delete(oldest);
+			}
+			const result = { body, url, framesOmitted, waitUntilFallback, status, scrollsPerformed };
+			held.set(id, { key, result, size });
+			chars += size;
+			return true;
+		},
+	};
+}
+
+// What a result was read with, so a `result_id` answers only the call it came
+// from: in particular, a result read with `http_auth` is not handed to a call
+// without it, or with another login. A digest, so no password is kept. A
+// boolean given as false is the same call as one that omits it.
+function resultKey(url, { includeFrames, respectRobots, ...options }) {
+	return createHash("sha256")
+		.update(
+			JSON.stringify([url, options, includeFrames === true, respectRobots === true]),
+		)
+		.digest("hex");
+}
+
+// Why `offset` is no place to start reading `body`, or null when it is one.
+function offsetProblem(body, offset) {
+	if (offset > 0 && offset >= body.length) {
+		return `"offset" ${offset} is past the end: the content is ${body.length} characters long`;
+	}
+	if (splitsPair(body, offset)) {
+		return `"offset" ${offset} falls inside a character (a UTF-16 surrogate pair); use an offset a reply gave you`;
+	}
+	return null;
+}
+
+// Which part the reply holds and, unless it is the last, the exact next call.
+function partDescription(offset, end, total, id) {
+	if (end === total) {
+		return `characters ${offset} to ${end} of ${total}: this is the final part.`;
+	}
+	const range = offset === 0
+		? `output truncated to ${end} of ${total} characters.`
+		: `characters ${offset} to ${end} of ${total}.`;
+	return `${range} To read on, call \`fetch_page\` with the same arguments plus "offset": ${end} ` +
+		`and "result_id": "${id}" (offsets count UTF-16 code units).`;
+}
+
+function pagePart(result, { offset, resultId, held, results, key, limit }) {
+	const body = result.body ?? "";
+	const total = body.length;
+	if (resultId === undefined && total <= limit) return { text: body, notices: [] };
+
+	const reloaded = resultId !== undefined && !held;
+	const reload = "that result_id is no longer held, so the page was fetched again";
+	const problem = offsetProblem(body, offset);
+	if (problem && !reloaded) throw new Error(problem);
+
+	// If a reload invalidated the offset, offer the new snapshot from its
+	// start. Check that the first part is readable before reserving a slot.
+	const start = problem ? 0 : offset;
+	const end = partEnd(body, start, limit);
+	if (end === start && start < total) {
+		const message = `TRAWL_MCP_MAX_CHARS is ${limit}, too small for the character at offset ${start}, ` +
+			"which takes 2 UTF-16 code units. Set it to at least 2, or narrow the page with the `selector` argument";
+		throw new Error([reloaded && reload, problem, message].filter(Boolean).join(". "));
+	}
+
+	let id = null;
+	let retained = false;
+	if (held) {
+		id = resultId;
+		results.touch(id);
+		retained = true;
+	} else if (total > limit) {
+		id = randomBytes(8).toString("hex");
+		retained = results.add(id, key, result);
+	}
+
+	let advice = "";
+	if (id && !retained) {
+		advice = ` This result is too large to keep within the retention limits (${results.maxChars} UTF-16 code units including URL metadata). ` +
+			"Each part needs a fresh render and may differ. For one consistent copy, narrow the extraction with " +
+			"`selector` or raise TRAWL_MCP_MAX_CHARS to fit the whole page in one response.";
+	} else if (reloaded && offset > 0) {
+		advice = retained
+			? ` For one consistent copy, pass "offset": 0 with "result_id": "${id}".`
+			: ' The new content fits in one response. Call again without "offset" and "result_id" to read from the start.';
+	} else if (offset === 0 && end < total) {
+		advice = " Or raise the budget with TRAWL_MCP_MAX_CHARS, narrow the page with the " +
+			"`selector` argument, or use `fetch_links` to crawl without page bodies.";
+	}
+	if (problem) throw new Error(`${reload}, and in the new content ${problem}.${advice}`);
+
+	const notices = [];
+	if (reloaded) {
+		notices.push(
+			`[trawl: reload: ${reload}. This is newly rendered content and may differ from any part you already have.]`,
+		);
+	}
+	notices.push(`[trawl: ${partDescription(offset, end, total, id)}${advice}]`);
+	return {
+		text: body.slice(offset, end),
+		notices,
+		paging: {
+			offset,
+			nextOffset: end < total ? end : null,
+			totalLength: total,
+			resultId: id,
+			reloaded,
+		},
+	};
 }
 
 // Link output (`fetch_links`, or `fetch_page` with `format: "links"`): a list
@@ -288,6 +439,8 @@ const HTTP_AUTH_PROPERTY = {
 	},
 };
 
+const RESULT_ID = /^[0-9a-f]{16}$/;
+
 export const TOOLS = [
 	{
 		name: "fetch_page",
@@ -329,6 +482,25 @@ export const TOOLS = [
 						"frames are only listed in _meta.framesOmitted and named in a " +
 						"notice after the page text. Reads frames the page already " +
 						"loaded, and loads nothing extra.",
+				},
+				// fetch_page alone (#271): a link list is cut at whole links.
+				offset: {
+					type: "integer",
+					minimum: 0,
+					description:
+						"Where to start in the page content, in UTF-16 code units from " +
+						"its beginning. Omit for a first read. A truncated reply gives " +
+						"the next offset: pass it with that reply's result_id and the " +
+						'same other arguments. Not for format "links".',
+				},
+				result_id: {
+					type: "string",
+					pattern: RESULT_ID.source,
+					description:
+						"The result_id a truncated reply gave; required with an offset " +
+						"above 0. Reads on from that same render, fetching nothing. If " +
+						"the server no longer holds it, the page is fetched again and " +
+						"the reply says so.",
 				},
 				...LOAD_CONTROL_PROPERTIES,
 				...SCROLL_PROPERTIES,
@@ -519,6 +691,34 @@ export function renderOptionsFor(name, args = {}) {
 	};
 }
 
+// Where in a result this call reads. Not one of `render()`'s options, so it is
+// mapped apart from them; `fetch_page`'s alone, and checked before any render.
+function continuationFor(name, args, format) {
+	if (name !== "fetch_page") return { offset: 0 };
+	const offset = args?.offset ?? 0;
+	const resultId = args?.result_id ?? undefined;
+	if (!Number.isSafeInteger(offset) || offset < 0) {
+		throw new Error('"offset" must be a non-negative integer');
+	}
+	if (
+		resultId !== undefined &&
+		!(typeof resultId === "string" && RESULT_ID.test(resultId))
+	) {
+		throw new Error('"result_id" must be one a truncated reply gave (16 hex digits)');
+	}
+	if (format === "links" && (args?.offset != null || resultId !== undefined)) {
+		throw new Error(
+			'"offset" and "result_id" do not apply to format "links": a link list is cut after a whole link, not read in parts',
+		);
+	}
+	if (offset > 0 && resultId === undefined) {
+		throw new Error(
+			'"offset" needs the "result_id" of the truncated reply it continues; omit "offset" to read from the start',
+		);
+	}
+	return { offset, resultId };
+}
+
 // A single bad call must not take down the stdio server for the rest of the
 // session, so every failure below comes back as a tool-level error result
 // rather than a thrown exception. `deps.signal` cancels the render.
@@ -529,31 +729,46 @@ export async function callTool(name, args = {}, deps = {}) {
 	try {
 		const limit = maxChars(env);
 		const { url, options } = renderOptionsFor(name, args);
-		const result = await doRender(url, {
-			...options,
-			...(deps.signal && { signal: deps.signal }),
-		});
-		// Link output is cut at its records; everything else is page text.
-		const body = result.body ?? "";
-		const cut =
-			options.format === "links"
-				? truncateLinks(body, limit, result.links)
-				: truncate(body, limit);
-		const notices = loadNotices({
-			requested: url,
-			status: result.status,
-			url: result.url,
-			waitUntilFallback: result.waitUntilFallback,
-			framesOmitted: result.framesOmitted,
-			format: options.format,
-			includeFrames: options.includeFrames === true,
-		});
+		const { offset, resultId } = continuationFor(name, args, options.format);
+		const results = deps.results ?? createResultStore();
+		const key = resultKey(url, options);
+		const held = resultId === undefined ? undefined : results.peek(resultId);
+		if (held && held.key !== key) {
+			throw new Error(
+				'"result_id" is from a call with different arguments: repeat that call\'s arguments, adding only "offset" and "result_id"',
+			);
+		}
+		// A retained result is answered from memory: no render, so no request,
+		// pacing wait or page-budget slot. One that is gone is an ordinary
+		// render, under every rule a first read is.
+		const result =
+			held?.result ??
+			(await doRender(url, {
+				...options,
+				...(deps.signal && { signal: deps.signal }),
+			}));
+		const { text, notices: pageNotices, paging } = options.format === "links"
+			? { text: truncateLinks(result.body ?? "", limit, result.links), notices: [] }
+			: pagePart(result, { offset, resultId, held, results, key, limit });
+		const notices = [
+			...pageNotices,
+			...loadNotices({
+				requested: url,
+				status: result.status,
+				url: result.url,
+				waitUntilFallback: result.waitUntilFallback,
+				framesOmitted: result.framesOmitted,
+				format: options.format,
+				includeFrames: options.includeFrames === true,
+			}),
+		];
 		return {
-			// The page text first and exactly as extracted. Anything unusual
-			// about the load follows as an item of its own, never folded into
-			// the text, where a reader could take one for the other.
+			// The page text first and exactly as extracted. Which part of it this
+			// is, and anything unusual about the load, follows as an item of its
+			// own, never folded into the text, where a reader could take one for
+			// the other.
 			content: [
-				{ type: "text", text: cut },
+				{ type: "text", text },
 				...(notices.length > 0 ? [{ type: "text", text: notices.join("\n") }] : []),
 			],
 			// What the renderer saw, alongside the text — the text itself
@@ -576,6 +791,8 @@ export async function callTool(name, args = {}, deps = {}) {
 				...(Array.isArray(result.framesOmitted) && {
 					framesOmitted: result.framesOmitted,
 				}),
+				// Only on a part of a longer result, or a continuation (#271).
+				...(paging && { paging }),
 			},
 		};
 	} catch (err) {
@@ -587,8 +804,14 @@ export async function callTool(name, args = {}, deps = {}) {
 }
 
 // `inflight`, when given, holds the promise of every call still running, so a
-// shutdown can wait for them. `render` and `env` go to `callTool`.
-export async function createServer({ inflight, render, env } = {}) {
+// shutdown can wait for them. `render`, `env` and `results` (this instance's
+// retained results) go to `callTool`.
+export async function createServer({
+	inflight,
+	render,
+	env,
+	results = createResultStore(),
+} = {}) {
 	// Imported lazily so the CLI's URL path never pays to load the SDK.
 	const { Server } = await import("@modelcontextprotocol/sdk/server/index.js");
 	const { CallToolRequestSchema, ListToolsRequestSchema } = await import(
@@ -616,6 +839,7 @@ export async function createServer({ inflight, render, env } = {}) {
 			signal: extra.signal,
 			render,
 			env,
+			results,
 		});
 		inflight?.add(call);
 		try {

@@ -22,6 +22,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **An MCP client can read the rest of a truncated page: `fetch_page`
+  `offset` and `result_id` (#271).** A truncated reply names the total length
+  and the exact next call. Joining parts from a retained result reproduces
+  the extracted content exactly. Lengths and offsets count UTF-16 code units,
+  and the same facts are in `_meta.paging`. The server holds up to 16 results
+  in memory. Page content, final URLs and omitted iframe URLs or labels share
+  a 5,000,000-unit limit. A retained continuation uses no render, request or
+  page-budget slot. A missing result is fetched again under the usual budget,
+  pacing, cooldown and `robots.txt` rules. The reply flags the reload and
+  gives a restart ID if it kept the new snapshot. For a result too large to
+  retain, each part needs a fresh render and may differ.
+  **Changed for existing clients** — for every format but `links`, the
+  truncation notice is now a second content item with the load notices.
+  `content[0]` holds only page content. Link output still truncates at whole links.
+  `fetch_page` with `format: "links"` rejects paging arguments before rendering,
+  including an explicit `offset: 0`.
 - **Pages say when their iframes were not read, and can include them:
   `--include-frames`, `{ includeFrames: true }` and MCP `include_frames`
   (#255).** `-f text`, `-f markdown` and `-f html` read the page's own

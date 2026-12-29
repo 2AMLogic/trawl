@@ -95,9 +95,6 @@ Direction, each with the question to answer first.
 - **Partitioned cookies under a parent domain on the `robots.txt` request.**
   They are left out although the browser would send them (README,
   Etiquette). Question: is there a site where this changes the verdict?
-- **Paging long MCP results.** `src/mcp.mjs` truncates at a character budget
-  and says pagination is not in v1. Question: do agents hit the budget on
-  pages where `selector` and `fetch_links` do not help?
 - **CI on Windows.** `src/browser.mjs` has Windows paths, and CI now runs
   on Ubuntu and macOS (#186) but not Windows. Question: which of the
   browser-resolution and login tests can run headless on a Windows runner?
