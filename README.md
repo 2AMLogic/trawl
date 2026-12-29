@@ -646,8 +646,8 @@ uses the default headless shell.
 accidents, not attackers: any program can be named `chrome`. Whoever can
 write to a profile directory can choose the browser trawl launches for it,
 just as whoever sets `$TRAWL_EXECUTABLE_PATH` can. Keep profiles in
-directories only you can write to (`trawl login` and `trawl cookies import`
-create them `0700`).
+directories only you can write to (`trawl login`, `trawl cookies import` and a
+fetch with `--profile` or `profileDir` create a missing one `0700`).
 
 #### Importing cookies from another browser
 

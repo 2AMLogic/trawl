@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { chromium } from "playwright-core";
 import { AbortError, throwIfAborted } from "./abort.mjs";
-import { resolveExecutablePath } from "./browser.mjs";
+import { ensureProfileDir, resolveExecutablePath } from "./browser.mjs";
 import {
 	BudgetError,
 	BudgetUnavailableError,
@@ -1914,6 +1914,9 @@ export async function render(url, options = {}) {
 	const onAbort = () => closeContext()?.catch(() => {});
 	try {
 		if (opts.profileDir) {
+			// A profile holds sessions: create it as privately as login does.
+			ensureProfileDir(opts.profileDir);
+			// Creates nothing now; fails clearly on a path that is not a directory.
 			mkdirSync(opts.profileDir, { recursive: true });
 			context = await browserType.launchPersistentContext(opts.profileDir, {
 				executablePath,

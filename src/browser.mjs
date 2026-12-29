@@ -8,6 +8,7 @@ import {
 	chmodSync,
 	constants,
 	existsSync,
+	mkdirSync,
 	readdirSync,
 	readFileSync,
 	realpathSync,
@@ -266,6 +267,37 @@ export function launchableBrowser(
 		return real;
 	} catch {
 		return null;
+	}
+}
+
+// Make sure `profileDir` exists, and is private: it holds a signed-in
+// session. Each missing ancestor is created on its own, top-down, and made
+// 0700 before the level below it is: a recursive mkdir applies the umask to
+// every level, and under e.g. 0177 a parent left without the search bit
+// cannot be entered to create the next one. 0700 is set outright on every
+// directory created here, whatever the umask; an ancestor that already exists
+// keeps the mode its owner gave it. One helper for everything that opens a
+// profile: a fetch (render()), `trawl login` and `trawl cookies import`;
+// `deps` carries the two commands' filesystem seams.
+export function ensureProfileDir(profileDir, deps = {}) {
+	const exists = deps.existsSync ?? existsSync;
+	const mkdir = deps.mkdirSync ?? mkdirSync;
+	const chmod = deps.chmodSync ?? chmodSync;
+	if (exists(profileDir)) return;
+
+	const missing = [profileDir];
+	for (
+		let parent = path.dirname(profileDir);
+		!exists(parent) && path.dirname(parent) !== parent;
+		parent = path.dirname(parent)
+	) {
+		missing.unshift(parent);
+	}
+	for (const dir of missing) {
+		// A previous mkdir can make a path ending in ".." resolve to an
+		// existing parent. mkdir returns undefined if it created nothing.
+		const created = mkdir(dir, { recursive: true, mode: 0o700 });
+		if (created !== undefined) chmod(created, 0o700);
 	}
 }
 
