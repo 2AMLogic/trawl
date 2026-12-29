@@ -140,6 +140,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A fetch creates a missing profile directory as privately as `trawl login`
+  does (#285).** `--profile`, `$TRAWL_PROFILE_DIR` and `render(url,
+  { profileDir })` created it with the process umask, so a directory holding
+  cookies could be readable by others, or writable by the group, which also
+  made later fetches ignore the browser `trawl login` recorded there. Under a
+  umask such as `0177`, a nested profile could not be created at all. The
+  profile and every missing ancestor are now `0700` whatever the umask.
+  Existing directories keep their modes; to tighten a profile an earlier fetch
+  created, run `chmod 700` on it.
 - **`-f markdown` leaves inline `data:` payloads out (#270).** An image or
   link with a `data:` address was copied in full, so one small logo could add
   thousands of characters and push the page's own text past the MCP character
