@@ -758,7 +758,7 @@ test("text, html and markdown read the ordinary DOM on a page with no open shado
 		],
 		[
 			{ format: "markdown", readability: false },
-			`[Site navigation](/nav)\n\n# Plain heading\n\n${PLAIN_PROSE}\n\n-   alpha\n-   beta\n\nInline **bold** and a [deep link](/deep).\n\n\`\`\`js\nconst answer = 42;\n\`\`\`\n\n|  |  |\n| --- | --- |\n| r1c1 | r1c2 |\n| r2c1 | r2c2 |\n\nLine one  \nLine two\n\nHidden paragraph\n\nHidden too\n\n${PLAIN_PROSE}\n\nFooter chrome\n\nwindow.\\_\\_x = 1;`,
+			`[Site navigation](file:///nav)\n\n# Plain heading\n\n${PLAIN_PROSE}\n\n-   alpha\n-   beta\n\nInline **bold** and a [deep link](file:///deep).\n\n\`\`\`js\nconst answer = 42;\n\`\`\`\n\n|  |  |\n| --- | --- |\n| r1c1 | r1c2 |\n| r2c1 | r2c2 |\n\nLine one  \nLine two\n\nHidden paragraph\n\nHidden too\n\n${PLAIN_PROSE}\n\nFooter chrome\n\nwindow.\\_\\_x = 1;`,
 		],
 	];
 	for (const [options, expected] of cases) {
@@ -1169,12 +1169,9 @@ test("omits data addresses with a leading NUL set in the live DOM", opts, async 
 		assert.ok(body.includes("![Logo](data:omitted)"), body);
 		assert.ok(body.includes("[download](data:omitted)"), body);
 		assert.match(body, /End of article\.$/);
-		if (readability) {
-			assert.match(body, /^# Live addresses\n/);
-			assert.match(body, /\[ordinary\]\(file:[^)]*%EF%BF%BDdata:text\/plain,ordinary\)/);
-		} else {
-			assert.ok(body.includes("[ordinary](�data:text/plain,ordinary)"), body);
-		}
+		// A real U+FFFD makes this a relative address, not a `data:` one.
+		assert.match(body, /\[ordinary\]\(file:[^)]*%EF%BF%BDdata:text\/plain,ordinary\)/);
+		if (readability) assert.match(body, /^# Live addresses\n/);
 	}
 });
 
@@ -3668,4 +3665,118 @@ test("an included frame without an article reports live checkbox state", opts, a
 	} finally {
 		await s.close();
 	}
+});
+
+// --- relative addresses, definition lists and details (#279) ---------------
+
+const addresses = (p) =>
+	`<a href="../guide.html">${p}Guide</a> <img src="img/a.svg" alt="${p}Arch"> <a href="#frag">${p}Frag</a> ` +
+	`<a href="mailto:a@b.test">${p}Mail</a> <a href="tel:+1555">${p}Tel</a> <a href="http://[bad">${p}Bad</a> ` +
+	`<img src="data:image/png;base64,AAAA" alt="${p}Data">`;
+
+// What `addresses(p)` must come out as, relative ones resolved under `root`.
+const resolvedAddresses = (p, parent, dir, fragment = "#frag") =>
+	`[${p}Guide](${parent}guide.html) ![${p}Arch](${dir}img/a.svg) [${p}Frag](${fragment}) ` +
+	`[${p}Mail](mailto:a@b.test) [${p}Tel](tel:+1555) [${p}Bad](http://[bad) ![${p}Data](data:omitted)`;
+
+const ADDRESS_PROSE = `<p>${"A sentence of article text, with commas, to read. ".repeat(20)}</p>`;
+
+// Named elements try to hide the properties the base is read from.
+const ADDRESS_PAGE = `<!doctype html><title>Addresses</title><body>
+<article><h1>Addresses</h1>${ADDRESS_PROSE}<p>${addresses("M")}</p>
+<table><tr><th>h</th></tr><tr class="row"><td>${addresses("R")}</td></tr></table>
+<form><input name="baseURI"><p id="form">${addresses("F")}</p></form></article>
+<img name="documentURI"><div id="host"></div>
+<script>document.getElementById("host").attachShadow({ mode: "open" }).innerHTML = ${JSON.stringify(`<p>${addresses("S")}</p>`)};</script>
+<iframe src="/other/dir/frame" width="300" height="100"></iframe></body>`;
+
+test("markdown addresses are absolute without Readability: redirects, scopes, shadow roots and frames", opts, async () => {
+	const site = await serve({
+		"/old": (_req, res) => {
+			res.writeHead(302, { location: "/docs/deep/page" });
+			res.end();
+		},
+		"/docs/deep/page": ADDRESS_PAGE,
+		"/other/dir/frame": `<p>${addresses("I")}</p>`,
+	});
+	try {
+		const url = `${site.origin}/old`;
+		const at = (p) => resolvedAddresses(p, `${site.origin}/docs/`, `${site.origin}/docs/deep/`);
+		const framed = resolvedAddresses("I", `${site.origin}/other/`, `${site.origin}/other/dir/`);
+		const raw = { format: "markdown", readability: false };
+
+		const whole = (await render(url, { ...raw, includeFrames: true })).body;
+		for (const prefix of ["M", "R", "F", "S"]) assert.ok(whole.includes(at(prefix)), `${prefix}: ${whole}`);
+		assert.ok(whole.includes(framed), whole);
+
+		for (const [selector, prefix] of [["tr.row", "R"], ["#form", "F"], ["#host", "S"]]) {
+			const { body } = await render(url, { ...raw, selector });
+			assert.ok(body.includes(at(prefix)), `${selector}: ${body}`);
+		}
+
+		// The Readability path already resolved them, and still does.
+		const article = (await render(url, { format: "markdown", includeFrames: true })).body;
+		// Readability drops the form.
+		for (const prefix of ["M", "R"]) assert.ok(article.includes(at(prefix)), `${prefix}: ${article}`);
+		assert.ok(article.includes(framed), article);
+	} finally {
+		await site.close();
+	}
+});
+
+test("markdown addresses follow <base href>, fragments included, on both paths", opts, async () => {
+	const site = await serve({
+		"/page": `<!doctype html><title>T</title><base href="/root/sub/"><body><article>${ADDRESS_PROSE}<p>${addresses("B")}</p></article></body>`,
+	});
+	try {
+		const expected = resolvedAddresses(
+			"B", `${site.origin}/root/`, `${site.origin}/root/sub/`, `${site.origin}/root/sub/#frag`,
+		);
+		for (const readability of [true, false]) {
+			const { body } = await render(`${site.origin}/page`, { format: "markdown", readability });
+			assert.ok(body.includes(expected), `readability ${readability}: ${body}`);
+		}
+	} finally {
+		await site.close();
+	}
+});
+
+test("markdown addresses are absolute when Readability finds no article, in the page and in a frame", opts, async () => {
+	const bare = `<a href="../guide.html"><img src="img/a.svg" alt=""></a>`;
+	const site = await serve({
+		"/a/b/page": `<!doctype html><title>Title</title><body>${bare}<iframe src="/c/d/frame" width="300" height="100" sandbox></iframe></body>`,
+		// Readability cannot be injected into a sandboxed frame, so it falls back too.
+		"/c/d/frame": `<!doctype html><title>Frame</title><body>${bare}<p>words</p></body>`,
+	});
+	try {
+		const { body } = await render(`${site.origin}/a/b/page`, { format: "markdown", includeFrames: true });
+		assert.doesNotMatch(body, /^# /m, "Readability was meant to find nothing");
+		assert.ok(body.includes(`[![](${site.origin}/a/b/img/a.svg)](${site.origin}/a/guide.html)`), body);
+		assert.ok(body.includes(`[![](${site.origin}/c/d/img/a.svg)](${site.origin}/c/guide.html)`), body);
+	} finally {
+		await site.close();
+	}
+});
+
+test("selecting dl, dt, dd, details or summary keeps their markdown structure", opts, async () => {
+	const url = fixtureUrl(
+		`<dl><dt>alpha</dt><dd>first</dd></dl>
+<details open><summary>Heading</summary>body text</details><div id="host"></div>
+<script>document.getElementById("host").attachShadow({ mode: "open" }).innerHTML = "<dl><dt>beta</dt><dd>second</dd></dl>";</script>`,
+		"definitions.html",
+	);
+	for (const [selector, expected] of [
+		["dl", "**alpha**\n\n-   first\n\n**beta**\n\n-   second"],
+		["dt, dd", "**alpha**\n\n-   first\n\n**beta**\n\n-   second"],
+		["dt", "**alpha**\n\n**beta**"],
+		["dd", "-   first\n\n-   second"],
+		["details", "**Heading**\n\nbody text"],
+		["summary", "**Heading**"],
+	]) {
+		const { body } = await render(url, { format: "markdown", readability: false, selector });
+		assert.equal(body, expected, selector);
+	}
+	const { body } = await render(url, { format: "markdown" });
+	assert.match(body, /\*\*alpha\*\*\n\n-   first/);
+	assert.match(body, /\*\*Heading\*\*\n\nbody text/);
 });

@@ -1030,6 +1030,20 @@ function markdownMarkup(element, outer, omitNullDataUrls) {
 	return Reflect.get(Element.prototype, property, copy);
 }
 
+// Where the relative addresses in the live page's markup resolve from, for the
+// converter. It is read from the page's own document, as the markup may be a
+// detached copy. A `#fragment` moves only under a `<base href>` that names
+// another address. Written into the page like the readers above.
+function documentBase() {
+	// Named elements can hide a document's properties.
+	const url = Reflect.get(Node.prototype, "baseURI", document);
+	// Nothing resolves against a `data:` address, and it holds the whole page.
+	if (url.startsWith("data:")) return undefined;
+	const fragments = url !== Reflect.get(Document.prototype, "documentURI", document) &&
+		Document.prototype.querySelector.call(document, "base[href]") !== null;
+	return { url, fragments };
+}
+
 // Record on each list item the state of its own checkbox, for the converter:
 // markup carries only the initial `checked`, and Readability removes inputs.
 // `root` is a copy of the page's DOM, which keeps the live state. Written into
@@ -1137,6 +1151,7 @@ function readInPage({ selector, frameNumber, format, parseArticle }, flat) {
 			? flat.read(document.body, { kind: "markdown" })
 			: document.body;
 		result.html = flat.markup(flat.withTasks(body));
+		result.base = flat.base();
 	}
 	return result;
 }
@@ -1155,6 +1170,7 @@ function withFlatTree(reader) {
 				read: ${readComposed},
 				isDataUrl,
 				markup: (element, outer = false) => (${markdownMarkup})(element, outer, omit),
+				base: ${documentBase},
 				prepare: (doc) => {
 					(${flattenPreBlocks})(doc, ${preText});
 					(${markTasks})(doc);
@@ -1223,7 +1239,8 @@ function scopedMarkdownParts(elements, flat) {
 			// These elements carry their meaning on the selected node itself.
 			// A directly selected data image has no children either: keep the
 			// tag so the converter can write its alt text and the marker.
-			const keep = Element.prototype.matches.call(scope, "table, li, sup, sub, del, s, strike")
+			const kept = "table, li, sup, sub, del, s, strike, dl, dt, dd, details, summary";
+			const keep = Element.prototype.matches.call(scope, kept)
 				|| (scope.localName === "img" && flat.isDataUrl(scope.getAttribute("src")));
 			markup.push(flat.markup(scope, keep));
 			continue;
@@ -1239,8 +1256,9 @@ function scopedMarkdownParts(elements, flat) {
 		else for (const row of el.rows) rows.add(row);
 	}
 	flushMarkup();
+	const base = flat.base();
 	return parts.map(({ html, table, rows }) => {
-		if (!table) return { html };
+		if (!table) return { html, base };
 		// Flattening can omit hidden rows. Match the copied rows to the
 		// selected source nodes before clearing the other cells.
 		const rowSources = new WeakMap();
@@ -1257,14 +1275,14 @@ function scopedMarkdownParts(elements, flat) {
 		Array.from(copy.rows).forEach((row, index) => {
 			if (!selectedRows[index]) for (const cell of row.cells) cell.replaceChildren();
 		});
-		return { html: flat.markup(copy, true), selectedRows };
+		return { html: flat.markup(copy, true), selectedRows, base };
 	});
 }
 
 const SCOPED_MARKDOWN_PARTS = withFlatTree(scopedMarkdownParts);
 
-function toMarkdown({ article, html, text, selectedRows }) {
-	const turndown = markdownConverter(selectedRows, Boolean(article));
+function toMarkdown({ article, html, text, selectedRows, base }) {
+	const turndown = markdownConverter(selectedRows, Boolean(article), base);
 	// The browser serializes a <pre>'s first newline as it is, and parsing the
 	// markup again drops one, so double it to keep a leading blank line.
 	const convert = (markup) =>
