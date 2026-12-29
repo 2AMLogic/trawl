@@ -1015,7 +1015,7 @@ talked into pressing things on it.
 
 | Tool | Arguments |
 | --- | --- |
-| `fetch_page` | `url`, `format?` (`text`\|`html`\|`links`\|`title`\|`markdown`), `selector?`, `wait_for?`, `include_frames?`, `wait_until?` (`load`\|`domcontentloaded`\|`networkidle`), `settle_ms?`, `timeout_ms?`, `scroll?`, `max_scrolls?`, `respect_robots?`, `http_auth?` (`{ username, password }`) |
+| `fetch_page` | `url`, `format?` (`text`\|`html`\|`links`\|`title`\|`markdown`), `selector?`, `wait_for?`, `include_frames?`, `offset?`, `result_id?`, `wait_until?` (`load`\|`domcontentloaded`\|`networkidle`), `settle_ms?`, `timeout_ms?`, `scroll?`, `max_scrolls?`, `respect_robots?`, `http_auth?` (`{ username, password }`) |
 | `fetch_links` | `url`, `selector?`, `wait_until?` (`load`\|`domcontentloaded`\|`networkidle`), `settle_ms?`, `timeout_ms?`, `scroll?`, `max_scrolls?`, `respect_robots?`, `http_auth?` (`{ username, password }`) |
 
 `respect_robots` is a boolean and defaults to false: `robots.txt` is advisory.
@@ -1044,10 +1044,11 @@ take `0` as Playwright's "no timeout", which could hang a tool call until it is
 cancelled. Both tools also take the CLI's scrolling: `scroll` is an ordered
 list of `"bottom"` / CSS-selector steps and `max_scrolls` caps it at 3 by
 default — scrolling stays inside the one page load, and the result carries
-`_meta.scrollsPerformed` alongside the text. Results longer than 100,000 characters are
-truncated with a notice saying so (a link list is cut after the last whole
-link, and the notice counts the links returned); set `TRAWL_MCP_MAX_CHARS` to
-change the budget. A failed fetch comes back as a tool error — the server keeps serving. A
+`_meta.scrollsPerformed` alongside the text. One reply carries at most 100,000
+characters of a result; set `TRAWL_MCP_MAX_CHARS` to change that budget. A
+longer page is read in parts (see [Long pages](#long-pages)), and a longer link
+list is cut after the last whole link, with a notice counting the links
+returned. A failed fetch comes back as a tool error — the server keeps serving. A
 URL that is a file download (see [Downloads](#downloads)) comes back as a tool
 error too, naming the content type, the size when declared and how to fetch
 the file, so the agent can fetch it another way instead of
@@ -1079,6 +1080,68 @@ was downgraded (the page may be incomplete). An error page is still returned
 as content, never a tool error. The page text is unchanged and always first
 (`content[0]` is what the page said), and the notice is never cut by the
 character budget. A plain page returns a single content item.
+
+#### Long pages
+
+When what `fetch_page` extracts is longer than the budget, the first reply
+holds the start of it in `content[0]`, exactly as extracted, and a second item
+says how much there is and how to get more:
+
+```
+[trawl: output truncated to 100000 of 250000 characters. To read on, call `fetch_page` with the same arguments plus "offset": 100000 and "result_id": "3f9c2a7b51d04e68" (offsets count UTF-16 code units). …]
+```
+
+Call again with the same arguments plus those two, and repeat until the notice
+says `this is the final part`. When all parts come from the same render,
+joining their `content[0]` values gives the extracted content exactly.
+trawl's own notices are never inside `content[0]`.
+The same facts are in `_meta.paging`:
+
+- `offset`: where this part starts.
+- `nextOffset`: the `offset` of the next part, `null` on the final one.
+- `totalLength`: the length of the whole extracted content.
+- `resultId`: the `result_id` this part belongs to, `null` when a reload came
+  back short enough to need none.
+- `reloaded`: `true` if the page was fetched again to answer this call.
+
+A reply without `_meta.paging` holds the whole content. Offsets and lengths
+count UTF-16 code units (JavaScript's `String.length`), and a part never ends
+inside a surrogate pair, so it can be one unit short of the budget. `offset`
+is a non-negative integer, `0` or omitted for a first read, and above `0` it
+needs a `result_id`. These are tool errors, and none of them fetches anything
+when the server can tell from the arguments or from the result it holds: an
+offset that is not a non-negative integer, or is past the end, or falls inside
+a surrogate pair; a malformed `result_id`; a `result_id` sent with arguments
+other than the ones it came from (so a result read with `http_auth` is only
+returned to a call with the same login); and a paging argument with
+`format: "links"`, even `offset: 0`. If a budget of 1 reaches a two-unit
+character, the tool error tells you to raise `TRAWL_MCP_MAX_CHARS`.
+
+**What is kept.** One server instance keeps at most 16 truncated results in
+memory. Their page content, final URLs and omitted iframe URLs or labels
+share a limit of 5,000,000 UTF-16 code units, with a minimum charge of one
+unit per frame label. Nothing is written to disk. The least recently read
+result goes first when a new one needs room. A failed reload enters the cache
+only if the error gives a usable ID for reading the new page from the start.
+A continuation reads the kept page directly from memory, with the original
+status, final URL and notices. It makes no render or request, waits on no
+pacing or cooldown, and uses **no page-budget slot**.
+
+**When it is no longer kept** — dropped to make room, larger than the whole
+5,000,000-character bound, or from a server that has since restarted — the call
+is an ordinary render: the page budget, pacing, cooldowns and `robots.txt`
+rules apply as to any first read, loopback exemptions included. The reply's
+notice starts `[trawl: reload: …` and `_meta.paging.reloaded` is `true`,
+because the newly rendered content may differ from the parts already read.
+If the server retains the reload, use its new `result_id` with `offset: 0`
+to read a consistent copy from the start. If the requested offset falls
+outside the new content or inside a surrogate pair, the tool error explains
+how to recover. When a result is too large to retain, each part needs a fresh
+render and the parts can differ. For a single snapshot, narrow the extraction
+with `selector` or raise `TRAWL_MCP_MAX_CHARS` enough to fit the whole page
+in one response.
+
+`fetch_links`, and `fetch_page` with `format: "links"`, are not read in parts.
 
 Frames work as in the CLI (see [Iframes](#iframes)). A `fetch_page` result for
 `format` `text`, `markdown` or `html` carries `_meta.framesOmitted`, the list
