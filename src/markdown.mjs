@@ -6,8 +6,10 @@
 // reduce to plain text (#269). It also leaves the payload out of an image or
 // link with a `data:` address (#270), makes relative addresses absolute, and
 // tells definition terms from definitions and a summary from its body (#279).
+// Formulas are in maths.mjs (#283).
 
 import TurndownService from "turndown";
+import { addMathRules, prepareMaths } from "./maths.mjs";
 
 // What is written in place of a `data:` address.
 export const DATA_MARKER = "data:omitted";
@@ -445,5 +447,9 @@ export function markdownConverter(selectedRows, article = false, base) {
 			return `\n\n${tableMarkdown(table, converted, selection)}\n\n`;
 		},
 	});
+	// Added last, so a formula or its drawn copy is never read by another rule.
+	addMathRules(turndown, { codeSpan, inPipeTable: (node) => inPipeTable(node, oneCell) });
+	const convert = turndown.turndown.bind(turndown);
+	turndown.turndown = (html) => convert(typeof html === "string" ? prepareMaths(html) : html);
 	return turndown;
 }
