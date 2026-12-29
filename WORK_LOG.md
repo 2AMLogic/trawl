@@ -16,7 +16,7 @@ Maintained by the Loom Guide role; entries are appended automatically.
 
 ### 2026-12-28
 
-- **PR #272**: fix: keep code blocks intact in Markdown when the page uses plain <pre> (#268)
+- **PR #272**: fix: keep code blocks intact in Markdown when the page uses plain &lt;pre&gt; (#268)
 - **PR #259**: fix: keep tables as pipe tables in Markdown output
 - **PR #264**: refactor: classify CLI cookies once in selectCookies
 - **PR #266**: refactor: parse valued fetch CLI options through one branch
