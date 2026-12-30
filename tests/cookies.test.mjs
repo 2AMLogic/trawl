@@ -844,6 +844,18 @@ test("cookieHeaderFor: every character, in a name or a value, yields a value fet
 	}
 });
 
+test("robotsCookieHeader omits no matching cookie accepted by the browser filter", () => {
+	for (const ch of PROBES) {
+		const cookies = [
+			ck(`a${ch}b`, "value", "example.com"),
+			ck("name", `a${ch}b`, "example.com"),
+		];
+		const accepted = cookies.filter((cookie) => !browserWouldReject(cookie));
+		const { omitted } = robotsCookieHeader(accepted, ROBOTS);
+		assert.deepEqual(omitted, [], `U+${ch.codePointAt(0).toString(16)}`);
+	}
+});
+
 test("cookieHeaderFor: a control character leaves that cookie out, by name or value", () => {
 	const controls = [...Array.from({ length: 0x20 }, (_, c) => String.fromCharCode(c)), "\u007f"];
 	for (const ch of controls) {
