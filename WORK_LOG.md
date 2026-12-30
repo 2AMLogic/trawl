@@ -11,6 +11,20 @@ Maintained by the Loom Guide role; entries are appended automatically.
 
 ### 2026-12-29
 
+- **PR #288**: feat(mcp): expose no_readability on fetch_page
+- **PR #286**: fix: create a fetch's missing profile directories as 0700 (#285)
+- **PR #284**: feat: keep maths readable in Markdown output
+- **PR #281**: feat: page truncated MCP link lists with offset and result_id
+- **PR #280**: feat: absolute URLs, definition lists and details/summary in Markdown output
+- **PR #273**: fix: leave inline data: payloads out of Markdown output
+- **PR #275**: fix: keep superscript, subscript, strikethrough and checkbox state in Markdown
+- **Issue #287** (closed): feat(mcp): expose no_readability on fetch_page for unfiltered Markdown extraction
+- **Issue #285** (closed): Create missing --profile directories with 0700 ancestors on render() fetch paths, matching login and cookies import
+- **Issue #283** (closed): Keep maths readable in Markdown output: formulas come out doubled or with their structure lost
+- **Issue #278** (closed): Let MCP fetch_links and format="links" paginate truncated link lists with offset and result_id
+- **Issue #279** (closed): Resolve relative link and image URLs and preserve definition lists and details/summary blocks in Markdown output
+- **Issue #270** (closed): Leave inline image data out of Markdown output
+- **Issue #269** (closed): Keep superscript, subscript, strikethrough and checkbox state in Markdown
 - **PR #274**: feat: let an MCP client read the rest of a truncated page
 - **Issue #271** (closed): Let an MCP client read the rest of a truncated page
 
