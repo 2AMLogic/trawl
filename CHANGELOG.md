@@ -145,6 +145,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A fetch no longer prints an `ExperimentalWarning` on Node 22.0 to 22.11
+  (#282).** Building the default User-Agent imported `package.json` as a JSON
+  module, which those releases announce on stderr, so it appeared on any CLI,
+  library or MCP fetch that did not set its own user agent, and on `trawl
+  cookies import`. The version is now read from the file, as `--version` and
+  the MCP server already did.
 - **A fetch creates a missing profile directory as privately as `trawl login`
   does (#285).** `--profile`, `$TRAWL_PROFILE_DIR` and `render(url,
   { profileDir })` created it with the process umask, so a directory holding

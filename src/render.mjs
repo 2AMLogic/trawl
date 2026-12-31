@@ -34,6 +34,7 @@ import {
 } from "./robots.mjs";
 import { defaultStateDir, stateOrigin, isLoopbackOrigin, realSleep } from "./state.mjs";
 import { basicAuthorization, normalizeHttpAuth } from "./httpauth.mjs";
+import { packageVersion } from "./version.mjs";
 
 // The public cookie surface, re-exported so a library caller can build the
 // list `{ cookies: [...] }` wants without a second entry point: the `exports`
@@ -734,10 +735,7 @@ export async function defaultUserAgent() {
 	if (cachedUserAgent) return cachedUserAgent;
 	let version = "0";
 	try {
-		const { default: pkg } = await import("../package.json", {
-			with: { type: "json" },
-		});
-		version = pkg.version;
+		version = packageVersion();
 	} catch {
 		// Packaged oddly or read-restricted — the link matters more than the
 		// exact version.

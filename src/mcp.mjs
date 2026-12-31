@@ -16,7 +16,6 @@
 // the rest of it can be read without another render (#271, #278).
 
 import { createHash, randomBytes } from "node:crypto";
-import { readFileSync } from "node:fs";
 import {
 	DEFAULT_MAX_SCROLLS,
 	FORMATS,
@@ -27,6 +26,7 @@ import {
 	render,
 } from "./render.mjs";
 import { normalizeHttpAuth } from "./httpauth.mjs";
+import { packageVersion } from "./version.mjs";
 
 // Page text routinely blows past a sane tool-result budget, so each reply
 // carries at most this much of it, and the rest is read in parts (#271, #278).
@@ -882,15 +882,8 @@ export async function createServer({
 	const { CallToolRequestSchema, ListToolsRequestSchema } = await import(
 		"@modelcontextprotocol/sdk/types.js"
 	);
-	// Read rather than `import ... with { type: "json" }`: on Node 20/22 the
-	// import attribute prints an ExperimentalWarning, and an MCP server should
-	// not spray anything onto a client's stderr just by starting up.
-	const pkg = JSON.parse(
-		readFileSync(new URL("../package.json", import.meta.url), "utf8"),
-	);
-
 	const server = new Server(
-		{ name: "trawl", version: pkg.version },
+		{ name: "trawl", version: packageVersion() },
 		{ capabilities: { tools: {} } },
 	);
 
