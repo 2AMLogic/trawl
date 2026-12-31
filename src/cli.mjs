@@ -7,7 +7,14 @@ import {
 import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { ensureProfileDir } from "./browser.mjs";
+import { chromium } from "playwright-core";
+import {
+	ensureProfileDir,
+	markerIgnoredReason,
+	recordProfileBrowser,
+	resolveExecutablePath,
+	resolveHeadedExecutablePath,
+} from "./browser.mjs";
 import {
 	AUTH_COOKIES,
 	addCookiesFailure,
@@ -38,6 +45,7 @@ import {
 	DownloadError,
 	FORMATS,
 	WAIT_UNTIL,
+	defaultUserAgent,
 	framesOmittedNotice,
 	normalizeClickSteps,
 	normalizeScrollOptions,
@@ -811,8 +819,7 @@ export async function runLogin(argv, deps = {}) {
 	// Login needs a browser that can draw a window: never the headless shell
 	// that fetches prefer (#95).
 	const resolveHeaded =
-		deps.resolveHeadedExecutablePath ??
-		(await import("./browser.mjs")).resolveHeadedExecutablePath;
+		deps.resolveHeadedExecutablePath ?? resolveHeadedExecutablePath;
 	const executablePath = resolveHeaded(
 		args["--executable-path"] ?? env.TRAWL_EXECUTABLE_PATH,
 		{ fromEnv: args["--executable-path"] === undefined && env.TRAWL_EXECUTABLE_PATH !== undefined },
@@ -826,16 +833,12 @@ export async function runLogin(argv, deps = {}) {
 	const context = await launch(profileDir, { executablePath, headless: false });
 	try {
 		// So later fetches with this profile launch the same browser (#95).
-		const record =
-			deps.recordProfileBrowser ??
-			(await import("./browser.mjs")).recordProfileBrowser;
+		const record = deps.recordProfileBrowser ?? recordProfileBrowser;
 		try {
 			record(profileDir, executablePath);
 			// Fetches ignore a marker that isn't privately owned; say so rather than
 			// leave the version-skew precaution silently off.
-			const ignored = (
-				deps.markerIgnoredReason ?? (await import("./browser.mjs")).markerIgnoredReason
-			)(profileDir);
+			const ignored = (deps.markerIgnoredReason ?? markerIgnoredReason)(profileDir);
 			if (ignored !== null && ignored !== undefined) {
 				const fix = ignored === profileDir ? `chmod 700 ${profileDir}` : `chmod 600 ${ignored}`;
 				stderr(
@@ -1067,9 +1070,7 @@ export async function runCookiesImport(argv, deps = {}) {
 
 	// Resolved before the profile is created, so a missing browser also
 	// leaves no trace.
-	const resolveExe =
-		deps.resolveExecutablePath ??
-		(await import("./browser.mjs")).resolveExecutablePath;
+	const resolveExe = deps.resolveExecutablePath ?? resolveExecutablePath;
 	const executablePath = resolveExe(args["--executable-path"], { profileDir });
 
 	ensureProfileDir(profileDir, deps);
@@ -1134,7 +1135,6 @@ export async function runCookiesImport(argv, deps = {}) {
 	if (agent) {
 		const family = browserFamily(agent);
 		if (family !== "trawl") {
-			const { defaultUserAgent } = await import("./render.mjs");
 			stderr(
 				`trawl: warning: these cookies were captured by ${family}, but trawl ` +
 					`identifies itself as "${await defaultUserAgent()}" unless you pass ` +
@@ -1151,7 +1151,6 @@ export async function runCookiesImport(argv, deps = {}) {
 }
 
 async function defaultLaunchPersistentContext(profileDir, options) {
-	const { chromium } = await import("playwright-core");
 	return chromium.launchPersistentContext(profileDir, options);
 }
 
