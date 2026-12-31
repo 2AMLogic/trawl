@@ -8,6 +8,7 @@ import { parseArgs } from "../src/cli.mjs";
 import { BlockedError, ScrollError, render, runScrollSteps } from "../src/render.mjs";
 import { callTool } from "../src/mcp.mjs";
 import {
+	assertNeverRequested,
 	browserOpts as opts,
 	runViaBin,
 	serve as serveRoutes,
@@ -108,10 +109,6 @@ const FOOTER_PAGE = `<!doctype html>
 
 async function serve(extra = {}) {
 	const s = await serveRoutes({
-		"/robots.txt": (_req, res) => {
-			res.writeHead(404);
-			res.end();
-		},
 		"/other": "<title>Other</title><p>other page</p>",
 		"/footer": FOOTER_PAGE,
 		"/": LISTING,
@@ -121,19 +118,6 @@ async function serve(extra = {}) {
 }
 
 const fast = { minIntervalMs: 0 };
-
-// An absence check has to wait: a request the browser let out could still be
-// in flight when render() settles. Poll the server log for a bounded window
-// and fail the moment `path` shows up.
-async function assertNeverRequested(s, path, windowMs = 400) {
-	const saw = () => s.hits.filter((h) => h.path === path).map((h) => h.url).join(", ");
-	const deadline = Date.now() + windowMs;
-	while (Date.now() < deadline) {
-		assert.equal(saw(), "", `server saw ${saw()}`);
-		await new Promise((resolve) => setTimeout(resolve, 25));
-	}
-	assert.equal(saw(), "", `server saw ${saw()}`);
-}
 
 // --- orchestration through the browserType seam -----------------------------
 //

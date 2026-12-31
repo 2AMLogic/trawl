@@ -5,7 +5,13 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { parseArgs } from "../src/cli.mjs";
 import { ClickError, normalizeClickSteps, render } from "../src/render.mjs";
-import { browserOpts as opts, runViaBin, serve as serveRoutes, tempDir } from "./helpers.mjs";
+import {
+	assertNeverRequested,
+	browserOpts as opts,
+	runViaBin,
+	serve as serveRoutes,
+	tempDir,
+} from "./helpers.mjs";
 
 // Never touch the real ~/.cache/trawl pacing state.
 process.env.TRAWL_STATE_DIR = tempDir("trawl-state-");
@@ -54,10 +60,6 @@ const PAGE = `<!doctype html>
 // fixture above.
 async function serve() {
 	const s = await serveRoutes({
-		"/robots.txt": (_req, res) => {
-			res.writeHead(404);
-			res.end();
-		},
 		"/wall": "<title>Gated</title><body>Sign in</body>",
 		"/other": "<title>Other</title><p>other page</p>",
 		"/": PAGE,
@@ -66,19 +68,6 @@ async function serve() {
 }
 
 const fast = { minIntervalMs: 0 };
-
-// An absence check has to wait: a request the browser let out could still be
-// in flight when render() settles. Poll the server log for a bounded window
-// and fail the moment `path` shows up.
-async function assertNeverRequested(s, path, windowMs = 400) {
-	const saw = () => s.hits.filter((h) => h.path === path).map((h) => h.url).join(", ");
-	const deadline = Date.now() + windowMs;
-	while (Date.now() < deadline) {
-		assert.equal(saw(), "", `server saw ${saw()}`);
-		await new Promise((resolve) => setTimeout(resolve, 25));
-	}
-	assert.equal(saw(), "", `server saw ${saw()}`);
-}
 
 // --- parsing ---------------------------------------------------------------
 
