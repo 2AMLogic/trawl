@@ -52,6 +52,7 @@ import {
 	render,
 	validateWaitUntil,
 } from "./render.mjs";
+import { packageVersion } from "./version.mjs";
 
 // The profile directory `trawl login` writes to when neither --profile nor
 // $TRAWL_PROFILE_DIR is supplied. A single shared directory (rather than one
@@ -437,13 +438,7 @@ export async function main(argv, deps = {}) {
 		return args["--help"] ? 0 : 1;
 	}
 	if (args["--version"]) {
-		// Read rather than `import ... with { type: "json" }`: on Node 20/22
-		// the import attribute prints an ExperimentalWarning, and --version
-		// should print the version and nothing else.
-		const pkg = JSON.parse(
-			readFileSync(new URL("../package.json", import.meta.url), "utf8"),
-		);
-		process.stdout.write(`${pkg.version}\n`);
+		process.stdout.write(`${packageVersion()}\n`);
 		return 0;
 	}
 	if (args._.length > 1) {
