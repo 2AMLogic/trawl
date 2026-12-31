@@ -9,6 +9,23 @@ Maintained by the Loom Guide role; entries are appended automatically.
 
 ## Entries
 
+### 2026-12-31
+
+- **PR #295**: refactor: read the package version in one helper
+- **PR #294**: refactor: replace no-op deferred imports in src/cli.mjs with static imports
+- **PR #293**: test: share assertNeverRequested between the click and scroll tests
+- **PR #292**: Refresh the roadmap after v0.6.0
+- **Issue #282** (closed): Read the package version in one helper instead of three separate package.json reads
+- **Issue #267** (closed): Replace the no-op deferred imports in src/cli.mjs with static imports
+- **Issue #265** (closed): Share assertNeverRequested between the click and scroll tests
+- **Issue #276** (closed): Share Readability article processing across Markdown document paths
+- **Issue #291** (closed): Bring ROADMAP.md up to date with the 0.6.0 release and what has merged since
+
+### 2026-12-30
+
+- **PR #290**: Replace unreachable robots.txt cookie notice with a regression test
+- **Issue #263** (closed): Remove the unreachable robots.txt omitted-cookie notice from trawl --cookies
+
 ### 2026-12-29
 
 - **PR #288**: feat(mcp): expose no_readability on fetch_page
