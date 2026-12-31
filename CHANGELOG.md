@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-31
+
 ### Changed
 
 - **Markdown writes a formula once, and keeps its structure (#283).** A KaTeX
@@ -53,26 +55,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `selector`'s match, as it is, like the CLI's `--no-readability`; it defaults
   to false. A `result_id` answers only a call with the same setting, and
   `fetch_links` is unchanged.
-- **An MCP client can read the rest of a truncated result: `offset` and
-  `result_id` on `fetch_page` (#271) and `fetch_links` (#278).** A truncated
-  reply names the total length and the exact next call, and the same facts are
-  in `_meta.paging`. Joining parts from a retained page reproduces the
-  extracted content exactly; lengths and offsets count UTF-16 code units. A
-  link list, from `fetch_links` or `fetch_page` with `format: "links"`, is
-  read by link: offsets are zero-based link indices, each part holds whole
-  `href<TAB>text` records, and joining the parts with newlines gives the whole
-  list. A single record longer than the budget is a tool error that gives its
-  length. A `result_id` answers only the tool and arguments it came from. The
-  server holds up to 16 results in memory. Content, final URLs
-  and omitted iframe URLs or labels share a 5,000,000-unit limit. A retained continuation uses no render, request or
-  page-budget slot. A missing result is fetched again under the usual budget,
-  pacing, cooldown and `robots.txt` rules. The reply flags the reload and
-  gives a restart ID if it kept the new snapshot. For a result too large to
-  retain, each part needs a fresh render and may differ.
-  **Changed for existing clients** — the truncation notice is now a second
-  content item with the load notices, and `content[0]` holds only page content
-  or whole link records. A link list whose first record does not fit is now a
-  tool error, not an empty reply with a notice.
+- **MCP clients can page through truncated results with `offset` and
+  `result_id` (#229, #271, #278).** In 0.6.0 the truncation notice was
+  appended to the text in `content[0]`. The first item now holds only page
+  content or whole link records. Read the second item for the notice and
+  next call, or use `_meta.paging`. If the first link record at the requested
+  offset exceeds the budget, the tool returns an error giving its length.
+
+  For page text, lengths and offsets count UTF-16 code units. A cut preserves
+  surrogate pairs. For `fetch_links` and `fetch_page` with `format: "links"`,
+  offsets count links from zero. A multiline link counts as one
+  `href<TAB>text` record. Joining text parts directly, or link parts with
+  newlines, reproduces the retained result. Library callers of `render()`
+  with `format: "links"` also receive the `links` records used to build `body`.
+
+  A `result_id` answers only the tool and arguments it came from. The server
+  holds up to 16 results in memory. Content, final URLs and omitted iframe URLs
+  or labels share a 5,000,000-unit limit. Reading a retained result uses no
+  render, request or page-budget slot. A missing result is fetched again under
+  the usual budget, pacing, cooldown and `robots.txt` rules. The reply flags
+  the reload and gives a restart ID if it kept the new snapshot. For a result
+  too large to retain, each part needs a fresh render and may differ.
 - **Pages say when their iframes were not read, and can include them:
   `--include-frames`, `{ includeFrames: true }` and MCP `include_frames`
   (#255).** `-f text`, `-f markdown` and `-f html` read the page's own
@@ -139,9 +142,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   from the requested one (ignoring URL spelling and the fragment), or the
   wait was downgraded, a second text item after the page text says so, for
   the clients that never show `_meta` to the model. The page text is
-  unchanged and still first; an error page is still returned as content and
-  never as a tool error; the notice is not cut by `TRAWL_MCP_MAX_CHARS`; a
-  plain page returns a single content item, as before.
+  unchanged and still first. If the renderer returns an HTTP error page, the
+  tools include its content alongside the notice. The notice is outside the
+  `TRAWL_MCP_MAX_CHARS` budget. A plain page that fits in the budget still
+  returns a single content item.
 
 ### Fixed
 
@@ -239,20 +243,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `notifications/cancelled` now stops the render and closes its browser, and
   closing stdin cancels every call in progress and exits once their browsers
   have closed, waiting at most 10 seconds.
-- **A truncated MCP link list is cut after a whole link (#229).** When the
-  output of `fetch_links`, or of `fetch_page` with `format: "links"`, ran
-  past the character budget, the server cut it at a fixed position, which
-  could take the end off the last URL and leave one that still looked whole
-  but was never on the page. The list is now cut after the last link that
-  fits whole, and the notice counts the links ("links 0 to 3 of 10") instead
-  of advising a `fetch_links` caller to use `fetch_links`; the rest can be
-  read with `offset` and `result_id` (#278, above). A link whose text runs
-  over several lines counts once and is never cut mid-text. Truncated
-  page text no longer ends in half of a surrogate pair, such as an emoji
-  split at the budget. Output within the budget, the default budget and
-  `TRAWL_MCP_MAX_CHARS` are unchanged. Library callers of `render()` with
-  `format: "links"` now also receive `links`, the records `body` was joined
-  from.
 - **Text, HTML and Markdown include content inside web components (#253).**
   A page built on open shadow roots came out next to empty in `-f text`,
   `-f html` and `-f markdown` — a component printed as an empty element, with
@@ -874,6 +864,8 @@ instead of an empty `<div id="root">`.
   The installed command is `trawl` either way — the scope affects the package
   name, not the binary.
 
+[Unreleased]: https://github.com/2AMLogic/trawl/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/2AMLogic/trawl/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/2AMLogic/trawl/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/2AMLogic/trawl/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/2AMLogic/trawl/compare/v0.3.0...v0.4.0

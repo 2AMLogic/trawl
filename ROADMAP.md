@@ -8,7 +8,7 @@ account, and each fetch takes one URL. By default, trawl treats a
 active cooldown or an exhausted shared page budget can refuse even a single
 read before the first request (`CLAUDE.md`, #140).
 
-Status as of 2026-12-31, before the PR for #291.
+Status as of 2026-12-31, with 0.7.0 prepared for review.
 
 This file is the hand-written direction: it orders the work. The evidence of
 record is `CHANGELOG.md`, the README and the tests. `WORK_PLAN.md` is the
@@ -17,15 +17,15 @@ record of what merged; neither is edited by hand.
 
 ## Where it stands
 
-**0.6.0 shipped on 2026-12-24** as `@rjwalters/trawl@0.6.0`. It exempted
-loopback reads from the default pacing floor and page budget, normalized
+**0.6.0 is the latest published npm release.** It shipped on 2026-12-24 as
+`@rjwalters/trawl@0.6.0`. It exempted loopback reads from the default pacing floor and page budget, normalized
 percent-encoding in `robots.txt` matches, and fixed scoped links, Linux browser
 lookup and CLI argument handling. The eight rows marked **0.6.0** are in the
 published package. [Tagged changelog](https://github.com/2AMLogic/trawl/blob/v0.6.0/CHANGELOG.md) · [GitHub Release](https://github.com/2AMLogic/trawl/releases/tag/v0.6.0)
 
-Rows marked **unreleased** have merged since that tag. The tests run on
+Rows marked **0.7.0** are in the prepared release. The tests run on
 Ubuntu (Node 22, 24 and 26) and macOS (Node 24).
-[Unreleased changelog](CHANGELOG.md#unreleased) · [CI workflow](.github/workflows/ci.yml)
+[0.7.0 release notes](CHANGELOG.md#070---2026-12-31) · [CI workflow](.github/workflows/ci.yml)
 
 | Area | State | Evidence |
 | --- | --- | --- |
@@ -54,49 +54,40 @@ Ubuntu (Node 22, 24 and 26) and macOS (Node 24).
 | `-f links` and MCP `fetch_links` scope selector lists, direct anchors, Playwright capture/non-CSS selectors and SVG links in document order | 0.6.0 | #215 / PR #216, `tests/render.test.mjs` |
 | Linux browser cache lookup follows `XDG_CACHE_HOME` | 0.6.0 | #221 / PR #223, `tests/browser.test.mjs` |
 | Shared test helpers (browser skip guard, `runBin`, `assertNoValue`), one subprocess contract, cross-process budget-lock test | done | #115 / PR #121, #207, #209, `tests/helpers.mjs` |
-| Text, HTML and Markdown report omitted visible frames. `--include-frames` includes their content in text and Markdown | unreleased | #255, [renderer](src/render.mjs), [render tests](tests/render.test.mjs) |
-| Open shadow roots and their slotted content in text, HTML and Markdown | unreleased | #253, [render tests](tests/render.test.mjs) |
-| Download navigation errors report the file type and exit with code 7 on the CLI | unreleased | #256, [download tests](tests/download.test.mjs) |
-| Origin-bound HTTP Basic authentication for one fetch, with exit code 6 for rejected credentials | unreleased | #245, [HTTP auth tests](tests/http-auth.test.mjs) |
-| Cancellable library renders and MCP calls, including cancellation on client disconnect | unreleased | #233, [abort tests](tests/abort.test.mjs), [MCP tests](tests/mcp.test.mjs) |
-| Profile fetches create the profile directory and missing parents with mode `0700` | unreleased | #285, [profile directory tests](tests/profile-dir.test.mjs) |
-| Markdown preserves table rows and columns, fences plain `<pre>` blocks, and keeps inline marks and checkbox state | unreleased | #254, #268, #269, [Markdown tests](tests/markdown.test.mjs) |
-| Markdown omits inline `data:` payloads, resolves relative links and images, and preserves definition lists and `<details>` structure | unreleased | #270, #279, [Markdown tests](tests/markdown.test.mjs) |
-| Markdown writes each formula once using its TeX source or a structured MathML fallback | unreleased | #283, [maths tests](tests/maths.test.mjs) |
-| Both MCP tools report HTTP status, final URL and wait fallback. Paged results use `offset` and `result_id` and keep link records whole | unreleased | #232, #229, #271, #278, [MCP server](src/mcp.mjs), [MCP tests](tests/mcp.test.mjs) |
-| MCP `fetch_page` accepts `no_readability` for Markdown | unreleased | #287, [MCP tests](tests/mcp.test.mjs) |
+| Text, HTML and Markdown report omitted visible frames. `--include-frames` includes their content in text and Markdown | 0.7.0 | #255, [renderer](src/render.mjs), [render tests](tests/render.test.mjs) |
+| Open shadow roots and their slotted content in text, HTML and Markdown | 0.7.0 | #253, [render tests](tests/render.test.mjs) |
+| Download navigation errors report the file type and exit with code 7 on the CLI | 0.7.0 | #256, [download tests](tests/download.test.mjs) |
+| Origin-bound HTTP Basic authentication for one fetch, with exit code 6 for rejected credentials | 0.7.0 | #245, [HTTP auth tests](tests/http-auth.test.mjs) |
+| Cancellable library renders and MCP calls, including cancellation on client disconnect | 0.7.0 | #233, [abort tests](tests/abort.test.mjs), [MCP tests](tests/mcp.test.mjs) |
+| Profile fetches create the profile directory and missing parents with mode `0700` | 0.7.0 | #285, [profile directory tests](tests/profile-dir.test.mjs) |
+| Markdown preserves table rows and columns, fences plain `<pre>` blocks, and keeps inline marks and checkbox state | 0.7.0 | #254, #268, #269, [Markdown tests](tests/markdown.test.mjs) |
+| Markdown omits inline `data:` payloads, resolves relative links and images, and preserves definition lists and `<details>` structure | 0.7.0 | #270, #279, [Markdown tests](tests/markdown.test.mjs) |
+| Markdown writes each formula once using its TeX source or a structured MathML fallback | 0.7.0 | #283, [maths tests](tests/maths.test.mjs) |
+| Both MCP tools report HTTP status, final URL and wait fallback. Paged results use `offset` and `result_id` and keep link records whole | 0.7.0 | #232, #229, #271, #278, [MCP server](src/mcp.mjs), [MCP tests](tests/mcp.test.mjs) |
+| MCP `fetch_page` accepts `no_readability` for Markdown | 0.7.0 | #287, [MCP tests](tests/mcp.test.mjs) |
+| The default User-Agent reads the package version without an experimental JSON import warning on Node 22.0–22.11 | 0.7.0 | #282, [version tests](tests/version.test.mjs) |
 
 Marketing closed its 0.5.0 adoption task for the screenshot script and
 `pulse` as completed on 2026-11-20. [Downstream issue](https://github.com/2AMLogic/marketing/issues/625)
 
 ## Now
 
-At the status date, six issues were open and there were no open PRs. This
-roadmap refresh is tracked in [#291](https://github.com/2AMLogic/trawl/issues/291).
-Four issues carried the `loom:hermit` maintenance label.
+**0.7.0 is ready for release review.** The release includes frame and shadow-root
+content, richer Markdown, download errors, HTTP Basic auth, private profile
+creation, cancellation, and MCP load metadata and paging.
+[Release issue](https://github.com/2AMLogic/trawl/issues/297)
 
-- Share a test assertion between click and scroll. [#265](https://github.com/2AMLogic/trawl/issues/265)
-- Simplify imports in the CLI. [#267](https://github.com/2AMLogic/trawl/issues/267)
-- Share Readability article processing across Markdown paths. [#276](https://github.com/2AMLogic/trawl/issues/276)
-- Consolidate package version reads. [#282](https://github.com/2AMLogic/trawl/issues/282)
-
-The sixth issue was the Champion’s hold digest. [#106](https://github.com/2AMLogic/trawl/issues/106).
-No product feature or release had an open issue.
+The open maintenance proposal covers the kept-cookie listing shared by fetch
+and cookie import. [#296](https://github.com/2AMLogic/trawl/issues/296)
 
 ## Next
 
-**Choose a version and ship the changes since 0.6.0.** The release includes
-frame and shadow-root content, richer Markdown, download errors, HTTP Basic
-auth, private profile creation, cancellation, and MCP load metadata and paging.
-MCP clients reading truncated replies now get page content or whole links in
-the first item and the notice in a second item. [Release notes in progress](CHANGELOG.md#unreleased)
-
-Open a release PR with the version and changelog. After the operator merges it,
-push an annotated tag on that PR’s merge commit and publish the GitHub Release
-with the tagged changelog entry. The owner approves the workflow deployment
-to `npm-publish`. Once it succeeds, verify the new version with
-`npm view @rjwalters/trawl version` and refresh the global install.
-[Release policy](.repo/release-policy.md)
+After Loom review, the operator merges the approved release PR with the
+repository merge script, tags its merge commit with the annotated `v0.7.0`
+tag and publishes the GitHub Release using the tagged changelog entry.
+The owner approves the `npm-publish` deployment. Once the workflow succeeds,
+verify that `npm view @rjwalters/trawl version` returns `0.7.0` and refresh
+the global install. [Release policy](.repo/release-policy.md)
 
 ## Later
 
@@ -142,6 +133,5 @@ remains part of each release. The Champion’s digest records zero held PRs.
 
 ## Open direction questions
 
-1. When should the changes since 0.6.0 ship, and under which version?
-2. Which of the four questions under Later warrants an issue next, or should
-   further feature work wait for a caller to report a need?
+Which of the four questions under Later warrants an issue next, or should
+further feature work wait for a caller to report a need?
