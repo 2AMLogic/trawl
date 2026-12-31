@@ -4,7 +4,7 @@ Roadmap generated from current GitHub label state by the Loom Guide role.
 The region between the markers is machine-generated and overwritten wholesale.
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-30T08:57:08Z (snapshot; compare against live labels)_
+_Generated: 2026-12-31T14:15:33Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -39,13 +39,13 @@ _None._
 
 Issues currently being built (`loom:building`).
 
-_None._
+- **#297**: Release 0.7.0: version, changelog and release PR for the changes since 0.6.0
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
-_None._
+- **#298**: chore: release 0.7.0 *(held)*
 
 ## Approved (Awaiting Merge)
 
@@ -57,15 +57,11 @@ _None._
 
 Issues carrying `loom:curated`.
 
-_None._
+- **#297**: Release 0.7.0: version, changelog and release PR for the changes since 0.6.0 *(curated)*
 
 ## Proposed (Architect / Hermit)
 
-- **#263**: Remove the unreachable robots.txt omitted-cookie notice from trawl --cookies *(hermit)* *(held)*
-- **#265**: Share assertNeverRequested between the click and scroll tests *(hermit)*
-- **#267**: Replace the no-op deferred imports in src/cli.mjs with static imports *(hermit)*
-- **#276**: Share Readability article processing across Markdown document paths *(hermit)*
-- **#282**: Read the package version in one helper instead of three separate package.json reads *(hermit)*
+- **#296**: Format the kept-cookie listing in one helper for fetch --cookies and cookies import *(hermit)*
 
 ## Epics
 
@@ -79,11 +75,11 @@ _None._
 | Very important | 0 |
 | Important | 0 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 0 |
+| In Progress (`loom:building`) | 1 |
 | Held, no other bucket | 1 |
-| PRs awaiting review | 0 |
+| PRs awaiting review | 1 |
 | Approved PRs awaiting merge | 0 |
-| Curated | 0 |
-| Architect / Hermit proposals | 5 |
+| Curated | 1 |
+| Architect / Hermit proposals | 1 |
 | Active epics | 0 |
 <!-- guide:plan-body:end -->
