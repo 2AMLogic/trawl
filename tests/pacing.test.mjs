@@ -16,7 +16,6 @@ import {
 import { hostname, tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
 import {
 	DEFAULT_JITTER_MS,
 	DEFAULT_MIN_INTERVAL_MS,
