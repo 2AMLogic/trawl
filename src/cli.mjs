@@ -638,14 +638,7 @@ function loadFetchCookies(args, { profileDir, stderr }) {
 	if (args["--show-status"] || dropped.length > 0) {
 		stderr(
 			`Using ${plural(summary.kept.length, "cookie")} from ${file} for this fetch only${har ? "" : " (not saved)"}:\n` +
-				summary.kept
-					.map(
-						(c) =>
-							`  ${printable(c.name)}\t${printable(c.domain)}\t${
-								c.expires === -1 ? "session" : describeExpiry(c.expires)
-							}\n`,
-					)
-					.join("") +
+				cookieRows(summary.kept, "session") +
 				dropped.join(""),
 		);
 	}
@@ -1000,6 +993,15 @@ function selectCookies(parsed, { domain, allow, includeAuth, now, verb }) {
 	return { accepted, summary, dropped, why };
 }
 
+function cookieRows(cookies, sessionLabel) {
+	return cookies
+		.map(({ name, domain, expires }) => {
+			const expiry = expires === -1 ? sessionLabel : describeExpiry(expires);
+			return `  ${printable(name)}\t${printable(domain)}\t${expiry}\n`;
+		})
+		.join("");
+}
+
 // `trawl cookies import <file> --profile <dir>` — parse a cookie export,
 // filter it, and write what survives into a persistent profile, so a later
 // `trawl <url> --profile <dir>` presents it.
@@ -1108,16 +1110,7 @@ export async function runCookiesImport(argv, deps = {}) {
 
 	stdout(
 		`Imported ${plural(summary.kept.length, "cookie")} into ${profileDir}:\n` +
-			summary.kept
-				.map(
-					(c) =>
-						`  ${printable(c.name)}\t${printable(c.domain)}\t${
-							c.expires === -1
-								? `session, kept until ${describeExpiry(sessionUntil)}`
-								: describeExpiry(c.expires)
-						}\n`,
-				)
-				.join("") +
+			cookieRows(summary.kept, `session, kept until ${describeExpiry(sessionUntil)}`) +
 			(sessionCount > 0
 				? `${plural(sessionCount, "session cookie")} stored with a ` +
 					`${SESSION_COOKIE_TTL_S / 86400}-day expiry: a profile only keeps ` +
